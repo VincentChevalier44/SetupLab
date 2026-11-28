@@ -319,11 +319,14 @@ end
 -- séance et état de piste ; figé (cadenas) ou non. Le fichier est désigné par son nom et l'empreinte de son
 -- contenu (le dossier se déduit de la voiture et du circuit).
 -- Champs d'une case de la mémoire gardés d'un lancement à l'autre (schéma « mem » de src/store.lua).
-local MEM_FIELDS = { 'file', 'hash', 'version', 'gain', 'time', 'locked', 'best', 'mean', 'laps' }
+-- vhash : empreinte des seules valeurs des réglages (2.0.3) : un fichier réenregistré depuis le menu d'AC aux mêmes
+-- réglages (en-tête [ABOUT], fichier .sp à côté) reste la même référence
+local MEM_FIELDS = { 'file', 'hash', 'version', 'gain', 'time', 'locked', 'best', 'mean', 'laps', 'vhash' }
 local function memoryPut(m)
   app.memory[m.group .. '|' .. m.bucket] = m
   local key = storeKey('mem', app.discovery, m.group, m.bucket)
   if key == nil then return false end
+  if m.text and app.valuesHash then m.vhash = app.valuesHash(m.text) end
   local fields = {}
   for _, name in ipairs(MEM_FIELDS) do fields[name] = m[name] end
   fields.locked = m.locked == true
@@ -2969,12 +2972,21 @@ local function refreshMemory()
             end
           end
         end
+        local h = (ok and type(text) == 'string') and Util.hashString(text) or nil
+        -- réenregistré depuis le menu d'AC aux mêmes réglages (2.0.3) : même référence, nouvelle empreinte gardée
+        if h and h ~= e.hash and e.vhash and app.valuesHash(text) == e.vhash then
+          log('INFO', 'memory', 'Fichier de la mémoire réenregistré aux mêmes réglages : ' .. tostring(e.file))
+          e.hash, m.hash, m.adopted = h, h, true
+        end
         if folder == nil then
           m.problem = 'dossier des setups inconnu'
         elseif not (ok and type(text) == 'string') then
           m.problem = 'fichier introuvable'
-        elseif Util.hashString(text) ~= e.hash then
+        elseif h ~= e.hash then
+          -- réglages changés depuis la validation (avis de Vincent du 28/11/2026 : référence disparue sans un mot) : dit à
+          -- l'étape Départ, qui propose de la reprendre telle qu'elle est (app.adoptMemory)
           m.problem = 'fichier modifié depuis sa validation'
+          m.modified = { path = path, text = text, hash = h }
         elseif cached and cached.text == text then
           m.path, m.text, m.signature, m.family = path, text, cached.signature, cached.family
           app.written[e.file] = e.hash; app.writtenGen = app.writtenGen + 1
@@ -2985,6 +2997,8 @@ local function refreshMemory()
           app.memoryFiles[path] = { hash = e.hash, text = text, signature = m.signature, family = m.family, at = app.now }
         end
         app.memory[g.key .. '|' .. bucket] = m
+        -- validé avant la 2.0.3 : l'empreinte des réglages est gardée une fois
+        if m.problem == nil and e.vhash == nil then m.adopted = true end
         if m.adopted and m.problem == nil then
           m.adopted = nil
           memoryPut(m)
@@ -3001,6 +3015,32 @@ local function refreshMemory()
   end
 end
 app.refreshMemory = refreshMemory
+
+-- Empreinte des seules valeurs des réglages d'un setup (2.0.3) : sections et valeurs triées, en-tête et ordre ignorés.
+function app.valuesHash(text)
+  local values, keys = setupValues(text), {}
+  for k in pairs(values) do keys[#keys + 1] = k end
+  table.sort(keys)
+  local parts = {}
+  for i, k in ipairs(keys) do parts[i] = k .. '=' .. tostring(values[k]) end
+  return Util.hashString(table.concat(parts, '\n'))
+end
+
+-- Référence modifiée depuis sa validation, reprise telle qu'elle est (avis de Vincent du 28/11/2026, choix « Dire +
+-- reprendre quand même ») : son contenu actuel devient la référence. Renvoie true si elle est reprise.
+function app.adoptMemory(kind)
+  local m = app.memory[memoryGroup(kind) .. '|' .. app.wet.state]
+  if not (m and m.modified) and kind ~= 'race' then m = app.memory['essai|' .. app.wet.state] end
+  local mod = m and m.modified
+  if not mod then return false end
+  m.path, m.text, m.hash, m.problem, m.modified = mod.path, mod.text, mod.hash, nil, nil
+  m.signature, m.family = fileSignatures(app.discovery, setupValues(mod.text))
+  app.written[m.file] = m.hash; app.writtenGen = app.writtenGen + 1
+  app.memoryFiles[mod.path] = { hash = m.hash, text = m.text, signature = m.signature, family = m.family, at = app.now }
+  memoryPut(m)
+  log('INFO', 'memory', 'Référence reprise telle qu\'elle est (modifiée depuis sa validation) : ' .. tostring(m.file))
+  return true
+end
 
 -- Setup à charger d'un genre : un setup enregistré (version de l'affinage, setup de la mémoire). Tout change
 -- ensemble (fichier, setup proposé, origine, état de piste) : le chargement et la validation (§14.1) restent
@@ -5051,6 +5091,7 @@ local function handleIntents(intents)
   if intents.start then
     local s = intents.start
     local kind = type(s) == 'table' and s.kind or autoKind()
+    if type(s) == 'table' and s.adopt then app.adoptMemory(kind) end
     startChoose(kind, type(s) == 'table' and s.mode or s)
   end
   -- affinage lancé à la main depuis un onglet : il part du setup qui est dans la voiture, sauf départ déjà choisi

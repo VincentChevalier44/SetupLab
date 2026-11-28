@@ -2370,7 +2370,8 @@ function M.stepModel(app, selected)
   -- qualification : la référence d'une séance d'essai sert aussi (comme pour la course)
   if kind ~= 'race' and not (memory and memory.text) and app.memory then
     local fallback = 'essai|' .. (app.wet and app.wet.state or 'sec')
-    if app.memory[fallback] and app.memory[fallback].text then memoryKey, memory = fallback, app.memory[fallback] end
+    local f = app.memory[fallback]
+    if f and (f.text or (f.modified and not (memory and memory.modified))) then memoryKey, memory = fallback, f end
   end
   local locked = memory and memory.text and memory.locked
   local unlock = locked and { memoryLock = { key = memoryKey, locked = false } } or {}
@@ -2425,6 +2426,16 @@ function M.stepModel(app, selected)
       actions[#actions + 1] = { label = 'Reprendre ma référence ' .. tostring(memory.file) .. '###start_reference',
         intent = { start = { kind = kind, mode = 'reference' } }, style = 'primary',
         tip = 'Votre setup validé sur ce circuit : chargé au stand, puis affiné.' }
+    elseif memory and memory.modified then
+      -- référence changée depuis sa validation (réenregistrée depuis le menu d'AC…) : dite, reprise si vous le choisissez
+      -- (avis de Vincent du 28/11/2026)
+      text = tostring(memory.file) .. ' a changé depuis sa validation (réglages modifiés dans le menu d\'AC ?) : SetupLab '
+        .. 'ne la reprend comme référence que si vous la choisissez.'
+      local intent = { start = { kind = kind, mode = 'reference', adopt = true } }
+      if memory.locked then intent.memoryLock = { key = memoryKey, locked = false } end
+      actions[#actions + 1] = { label = 'Reprendre ma référence telle qu\'elle est###start_reference', intent = intent,
+        style = 'primary', tip = 'Votre référence ' .. tostring(memory.file) .. ', modifiée depuis sa validation : gardée '
+          .. 'comme référence avec ses réglages actuels, chargée au stand, puis affinée.' }
     end
     actions[#actions + 1] = { label = 'Mon setup actuel###start_mine', intent = withUnlock({ start = { kind = kind, mode = 'mine' } }),
       style = #actions == 0 and 'primary' or nil,

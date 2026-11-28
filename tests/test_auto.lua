@@ -375,7 +375,8 @@ tests['AU04 cadenas : figé, affinage arrêté ; app relancée : proposé et cha
   -- fichier modifié hors de SetupLab : refusé au chargement tout de suite ; dit dans la mémoire à la relecture
   -- suivante (au plus K.memoryRecheck s)
   local path = folderOf(h) .. '/' .. v1.file
-  h.written[path] = h.written[path] .. '\n; modifié'
+  -- (2.0.3 : un réglage changé ; un commentaire seul, mêmes réglages, reste la même référence, AU30)
+  h.written[path] = h.written[path]:gsub('VALUE=(%-?%d+)', function(v) return 'VALUE=' .. (tonumber(v) + 1) end, 1)
   h.click = 'Arrêter l\'affinage (tour rapide)'
   frames(h, 1)
   h.car.isInPit, h.car.isInPitlane, h.car.speedMs = true, true, 0
@@ -974,6 +975,50 @@ tests['AU14 un tour minimum : tour compté et calcul dits tout de suite ; setup 
   T.ok(overlay('déjà le meilleur trouvé'), 'dit dans l\'overlay')
   frames(h, 1, profile)
   T.ok(shown(h, 'déjà le meilleur trouvé'), 'dit dans la carte d\'étape')
+  T.eq(app.perf.errors, 0)
+end
+
+-- 2.0.3 (avis de Vincent du 28/11/2026 : « Reprendre ma référence » disparue sans un mot, sa référence réenregistrée
+-- depuis le menu d'AC) : mêmes réglages réenregistrés = même référence ; réglages changés = dit à l'étape Départ, repris
+-- tel quel si choisi.
+tests['AU30 référence réenregistrée par AC : mêmes réglages gardée ; réglages changés dits, reprise au choix'] = function()
+  local h, app = ready(nil, 2)
+  Fake.raceReady(h, app, 20)
+  local m = app.memory['qualif|sec']
+  T.ok(m and m.text and m.problem == nil, 'référence lue')
+  T.ok(m.vhash ~= nil, 'empreinte des réglages gardée une fois (validée avant la 2.0.3)')
+  local path = folderOf(h) .. '/' .. m.file
+  local text = h.written[path]
+  -- réenregistrée depuis le menu d'AC, mêmes réglages : en-tête [ABOUT] ajouté
+  h.written[path] = '[ABOUT]' .. string.char(10) .. 'AUTHOR=Pilote' .. string.char(10, 10) .. text
+  app.memoryFiles = {}
+  app.refreshMemory()
+  m = app.memory['qualif|sec']
+  T.eq(m.problem, nil, 'même référence')
+  T.eq(m.hash, Util.hashString(h.written[path]), 'nouvelle empreinte du fichier')
+  T.ok(m.text ~= nil)
+  -- réglages changés : dit, plus proposée d'office
+  local changed, n = h.written[path]:gsub('VALUE=(%-?%d+)', function(v) return 'VALUE=' .. (tonumber(v) + 1) end, 1)
+  T.eq(n, 1)
+  h.written[path] = changed
+  app.memoryFiles = {}
+  app.refreshMemory()
+  m = app.memory['qualif|sec']
+  T.eq(m.problem, 'fichier modifié depuis sa validation')
+  T.eq(m.text, nil)
+  T.ok(m.modified ~= nil)
+  app.auto = true
+  frames(h, 2)
+  T.ok(shown(h, 'a changé depuis sa validation'), 'dit à l’étape Départ')
+  -- reprise telle qu'elle est
+  app.handleIntents({ start = { kind = 'quali', mode = 'reference', adopt = true } })
+  m = app.memory['qualif|sec']
+  T.eq(m.problem, nil, 'reprise')
+  T.eq(m.text, changed)
+  T.eq(app.start.quali and app.start.quali.mode, 'reference', 'départ : la référence')
+  app.memoryFiles = {}
+  app.refreshMemory()
+  T.eq(app.memory['qualif|sec'].problem, nil, 'gardée à la relecture')
   T.eq(app.perf.errors, 0)
 end
 

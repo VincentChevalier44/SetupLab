@@ -2317,7 +2317,8 @@ local function memoryCell(row, bucket, x, y, w, h)
       px, y + 28, w - 24, c.grey)
     return
   end
-  local status = m.problem and L.t('Validé · fichier absent') or (L.t(m.locked and 'Figé' or 'Validé')
+  local status = m.problem and L.t(m.modified and 'Validé · fichier modifié' or 'Validé · fichier absent')
+    or (L.t(m.locked and 'Figé' or 'Validé')
     .. (m.version and (' · v' .. m.version) or ''))
   lab(status, px, y + 10, m.problem and c.badInk or (m.locked and c.blueSoft or c.go))
   text('mono', 10.5, fitted('mono', 10.5, tostring(m.file), w - 24), px, y + 28, c.soft)
