@@ -1804,14 +1804,13 @@ function app.companionTick(sim)
     app.companionStateAt = app.now + K.companionStatePeriod
     C.publish(c, host, C.stateText(app.companionState()))
   end
-  -- suite VC (2.0.4, décision de Vincent du 30/11/2026) : « hello » d'AILineStudio répondu ; ligne IA réenregistrée pour ce
-  -- circuit dite une fois (prise au prochain chargement du circuit : AC garde en mémoire celle du début de la séance)
-  local reloaded = C.suiteStep(app.suite, host, app.now, Config.version)
-  if reloaded then
-    local text = 'Ligne IA de ' .. reloaded .. ' réenregistrée par AILineStudio : SetupLab la prendra au prochain chargement '
-      .. 'du circuit (AC garde celle du début de la séance).'
-    log('INFO', 'suite', text)
-    Util.call(Util.get(host.ac, 'setMessage'), L.t('SetupLab : nouvelle ligne IA'), L.t(text), nil, K.alertSeconds)
+  -- suite VC (2.0.4, décisions de Vincent du 30/11/2026) : « hello » d'AILineStudio répondu ; ligne modifiée donnée aux IA
+  -- par AILineStudio (en mémoire, physics.setAISpline) notée une fois au journal seulement : la ligne du circuit que lit
+  -- SetupLab ne change pas, ses calculs non plus
+  local changed = C.suiteStep(app.suite, host, app.now, Config.version)
+  if changed then
+    log('INFO', 'suite', 'AILineStudio donne une ligne IA modifiée aux IA sur ' .. changed .. ' ; SetupLab garde la ligne '
+      .. 'du circuit')
   end
 end
 

@@ -347,10 +347,10 @@ end
 --   canal ac.broadcastSharedEvent « VC_SUITE_SYNC_V1 » : réponse « v=1;type=ack;from=SetupLab;release=<version> » à un
 --     « type=hello » d'une autre app (au plus une réponse toutes les K.suiteAckGap s ; SetupLab n'envoie jamais de hello) ;
 --   clé ac.store « AILineStudio.reload » (v=1;what=spline;key=<track ou track__layout>;serial=<n>), lue au plus une fois
---     par seconde : une ligne IA réenregistrée pour le circuit chargé est signalée une fois. SetupLab lit la ligne qu'AC a
---     chargée au début de la séance (ac.trackProgressToWorldCoordinate) : la nouvelle ligne n'est prise qu'au prochain
---     chargement du circuit, aucune découverte n'est relancée. Le serial lu au premier passage sert de départ (une
---     sauvegarde d'avant le lancement n'est pas signalée).
+--     par seconde : une ligne modifiée donnée aux IA du circuit chargé (AILineStudio n'écrit plus les fichiers du circuit
+--     depuis le 30/11/2026 : physics.setAISpline, en mémoire) est notée une fois au journal. La ligne du circuit que lit
+--     SetupLab (ac.trackProgressToWorldCoordinate) ne change pas : aucune découverte relancée. Le serial lu au premier
+--     passage sert de départ (une ligne d'avant le lancement n'est pas signalée).
 -- Sans ces fonctions de CSP, sans AILineStudio : rien ne se passe, rien n'est affiché.
 -- ---------------------------------------------------------------------------
 
@@ -398,7 +398,7 @@ function M.suiteMessage(s, host, data, now)
 end
 
 -- Une image (fil principal) : abonnement au canal (une fois), lecture de AILineStudio.reload au plus une fois par seconde.
--- Renvoie la clé du circuit quand une nouvelle ligne IA vient d'être enregistrée pour le circuit chargé, sinon nil.
+-- Renvoie la clé du circuit quand AILineStudio vient de donner une ligne modifiée aux IA du circuit chargé, sinon nil.
 function M.suiteStep(s, host, now, release)
   s.release = release
   if s.listening == nil then

@@ -1,6 +1,6 @@
--- Bêta 2.0.4 (décision de Vincent du 30/11/2026, contrat d'AILineStudio docs/CONTRACTS.md §2 et §4) : SetupLab répond au
--- « hello » de la suite VC et dit une fois qu'une ligne IA du circuit chargé a été réenregistrée par AILineStudio (prise au
--- prochain chargement du circuit, aucune découverte relancée).
+-- Bêta 2.0.4 (décisions de Vincent du 30/11/2026, contrat d'AILineStudio docs/CONTRACTS.md §2 à §4) : SetupLab répond au
+-- « hello » de la suite VC et note une fois au journal qu'AILineStudio donne une ligne modifiée aux IA du circuit chargé
+-- (rien à l'écran, aucune découverte relancée : la ligne du circuit que lit SetupLab ne change pas).
 local T = require('t')
 local Fake = require('fakehost')
 local Config = require('src/config')
@@ -69,7 +69,8 @@ tests['VS01 suite VC : hello d\'AILineStudio répondu (au plus une fois en 5 s),
   T.eq(app.perf.errors, 0)
 end
 
-tests['VS02 ligne IA réenregistrée par AILineStudio : dite une fois pour ce circuit, aucune découverte relancée'] = function()
+tests['VS02 ligne modifiée donnée aux IA par AILineStudio : notée une fois au journal pour ce circuit, rien à l\'écran'] =
+    function()
   -- sauvegarde d'avant le lancement : point de départ, jamais signalée
   local h, app = boot({ store = { ['AILineStudio.reload'] = 'v=1;what=spline;key=monza;serial=4' } })
   for _ = 1, 60000 do
@@ -86,24 +87,21 @@ tests['VS02 ligne IA réenregistrée par AILineStudio : dite une fois pour ce ci
   h.storeValues['AILineStudio.reload'] = 'v=1;what=zones;key=monza;serial=6'
   frames(h, 90)
   T.eq(notices(h), 0, 'autre circuit ou zones : rien dit')
-  -- ce circuit : dit une fois, au journal et à l'écran
+  -- ce circuit : noté une fois au journal, rien à l'écran
   h.storeValues['AILineStudio.reload'] = 'v=1;what=spline;key=monza;serial=7'
   frames(h, 90)
-  T.eq(notices(h), 1, 'dit à l\'écran')
-  local logged = 0
-  for _, line in ipairs(h.cspLog) do
-    if line:find('réenregistrée par AILineStudio', 1, true) then logged = logged + 1 end
+  local function logged()
+    local n = 0
+    for _, line in ipairs(h.cspLog) do
+      if line:find('AILineStudio donne une ligne IA modifiée aux IA sur monza', 1, true) then n = n + 1 end
+    end
+    return n
   end
-  T.eq(logged, 1, 'dit au journal')
+  T.eq(logged(), 1, 'noté au journal')
   frames(h, 180)
-  T.eq(notices(h), 1, 'même serial : rien de plus')
+  T.eq(logged(), 1, 'même serial : rien de plus')
+  T.eq(notices(h), 0, 'rien à l\'écran')
   T.ok(app.discovery == discovery and app.discoveryState == 'done', 'aucune découverte relancée')
-  -- traduit en anglais
-  local L = require('src/i18n')
-  L.set('en')
-  local en = L.t(h.messages[#h.messages].description)
-  L.set('fr')
-  T.ok(en:find('AILineStudio', 1, true) and not en:find('réenregistrée', 1, true), en)
   T.eq(app.perf.errors, 0)
 end
 

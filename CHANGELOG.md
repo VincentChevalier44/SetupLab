@@ -5,7 +5,7 @@
 SetupLab and AILineStudio (AI line editor of the same suite):
 
 - SetupLab answers AILineStudio's "hello" on the suite channel (`VC_SUITE_SYNC_V1`), so AILineStudio shows it running.
-- When AILineStudio saves the AI line of the track being driven again, SetupLab says so once (log and top of the screen): the new line is used the next time the track is loaded, since AC keeps the line it loaded at the start of the session. No discovery is restarted.
+- When AILineStudio gives a changed AI line to the AI cars on the track being driven, SetupLab notes it once in its log. SetupLab keeps measuring the track's own AI line, so its computations do not change and nothing is shown on screen.
 - Without AILineStudio, or with a CSP lacking shared events, nothing changes.
 
 Offline test bench: 513 tests (3 new).
