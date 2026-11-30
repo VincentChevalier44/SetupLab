@@ -946,4 +946,48 @@ tests['NV23c premier setup immédiat : la v3 du tour rapide en calcul est interr
   T.eq(app.perf.errors, 0)
 end
 
+-- Week-end (demande de Vincent du 30/11/2026 : « si ça switch… qu'on passe en mode qualification, il faut toujours que la
+-- V2 soit chargée… et qu'on continue ») : essai -> qualification garde le point de départ et l'affinage du tour rapide
+-- (version à l'essai, fichier d'essai gardé, numéros à la suite) ; la course part de son côté.
+tests['WE01 week-end : essai puis qualification, la version à l\'essai et l\'affinage continuent'] = function()
+  local h, app = ready({ skin = true, session = 1 })
+  app.handleIntents({ start = 'mine' })
+  local r = app.refine
+  T.ok(waitFor(h, function() return r.version >= 1 and r.phase == 'tours' end), 'v1')
+  local e = r.history[#r.history]
+  T.eq(e.group, 'essai')
+  app.handleIntents({ refineJudge = { version = 1, verdict = 'essayer' } })
+  T.eq(e.status, 'essai', tostring(app.ui.message))
+  loadAtPit(h, app)
+  T.eq(r.driven, 1, 'essai dans la voiture')
+  T.ok(waitFor(h, function() return not r.needsDiscovery and app.discoveryState == 'done' end))
+  -- l'essai chargé part à la Corbeille (1.5.3) ; rien de plus au changement de séance
+  local recycled = #h.recycled
+  -- fin des essais : qualification
+  h.sim.raceSessionType, h.sim.currentSessionIndex, h.session.type = 2, 1, 2
+  T.ok(waitFor(h, function() return app.discoveryState == 'running' end), 'nouvelle découverte')
+  T.contains(app.ui.message, 'point de départ et affinage du tour rapide gardés')
+  T.ok(waitFor(h, function() return app.discoveryState == 'done' end))
+  frames(h, 30)
+  T.ok(app.refine == r and r.active, 'même affinage, toujours actif')
+  T.eq(r.history[1], e, 'versions gardées')
+  T.eq(e.status, 'essai', "v1 toujours à l'essai")
+  T.eq(e.group, 'qualif', 'validée maintenant : référence de la qualification')
+  T.eq(app.start.quali and app.start.quali.mode, 'mine', 'point de départ gardé')
+  T.no(shownText(h, "D'OÙ PART-ON ?"), 'aucun départ à choisir')
+  T.eq(#h.recycled, recycled, 'rien envoyé à la Corbeille par la nouvelle séance')
+  T.eq(r.driven, 1, 'v1 toujours reconnue dans la voiture')
+  app.handleIntents({ refineJudge = { version = 1, verdict = 'valider' } })
+  T.eq(e.status, 'validée', tostring(app.ui.message))
+  T.ok(app.memory['qualif|sec'], 'référence de la qualification')
+  T.eq(app.memory['essai|sec'], nil, 'rien dans la mémoire des essais')
+  -- course : elle part du setup en place, sans point de départ du tour rapide
+  h.sim.raceSessionType, h.sim.currentSessionIndex, h.session.type = 3, 2, 3
+  T.ok(waitFor(h, function() return app.discoveryState == 'running' end), 'découverte de la course')
+  T.no(tostring(app.ui.message):find('gardés', 1, true), "pas d'affinage du tour rapide gardé en course")
+  T.eq(next(app.start), nil, 'course : nouveau point de départ')
+  T.ok(waitFor(h, function() return app.discoveryState == 'done' end))
+  T.eq(app.perf.errors, 0)
+end
+
 return tests

@@ -1119,11 +1119,33 @@ local function refreshContext()
           lost[#lost + 1] = (q.state == 'running' and 'calcul ' or 'résultat ') .. (kind == 'race' and 'course' or 'tour rapide')
         end
       end
-      app.ui.message = 'Nouvelle séance : nouvelle découverte' .. (#lost > 0 and (' (effacés : ' .. table.concat(lost, ', ')
-        .. ' ; les setups enregistrés restent chargeables)') or '') .. '.'
+      -- week-end (demande de Vincent du 30/11/2026 : « il faut toujours que la V2 soit chargée… et qu'on continue ») : le
+      -- setup dans la voiture ne change pas avec la séance. Hors séance de course (essai -> qualification), le point de
+      -- départ et l'affinage du tour rapide (versions, essai en cours, tours comptés) continuent dans la nouvelle séance ;
+      -- sans cela, un nouveau départ créait un nouvel affinage et envoyait la version à l'essai à la Corbeille. La course
+      -- garde son affinage par séance (raceStarted).
+      local rq = app.refines and app.refines.quali
+      local carried = sessionKind() == 'quali' and rq ~= nil and rq.sessionKey == app.conditionsKey
+      if carried then
+        rq.sessionKey = c.conditionsKey
+        -- version encore ouverte (proposée ou à l'essai) : validée dans cette séance, elle en devient la référence
+        for _, e in ipairs(rq.history or {}) do
+          if e.version and (e.status == nil or e.status == 'essai') then e.group = memoryGroup('quali') end
+        end
+      end
+      local cleared = #lost > 0 and (' (effacés : ' .. table.concat(lost, ', ')
+        .. ' ; les setups enregistrés restent chargeables)') or ''
+      if carried then
+        app.ui.message = 'Nouvelle séance : SetupLab continue avec le setup dans la voiture, point de départ et affinage du '
+          .. 'tour rapide gardés' .. cleared .. '.'
+      else
+        app.ui.message = 'Nouvelle séance : nouvelle découverte' .. cleared .. '.'
+      end
       log('INFO', 'session', app.ui.message)
-      -- un chargement demandé ne survit pas à un changement de séance ; nouveau point de départ à choisir
-      app.start, app.manualKind = {}, nil
+      -- séance de course : nouveau point de départ (la course part du setup en place) ; un affinage lancé à la main d'un
+      -- onglet reprend le genre de la séance
+      if sessionKind() == 'race' then app.start = {} end
+      app.manualKind = nil
       startDiscovery()
     else
       app.pendingSessionKey = c.conditionsKey

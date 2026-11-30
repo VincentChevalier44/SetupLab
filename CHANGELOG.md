@@ -2,13 +2,19 @@
 
 ## Unreleased — beta 2.0.4
 
+Race weekend (practice, then qualifying, then race):
+
+- When practice ends and qualifying starts, SetupLab no longer starts again from zero. The setup in the car stays recognised, the starting point you chose is kept, and the fast-lap refinement carries on with its versions (a version on trial stays on trial, the numbering continues). A version validated during qualifying becomes your qualifying reference.
+- The race session still starts its own race refinement from the setup in the car, as before.
+- Your best lap of the session still starts again with each session, like AC's own timing.
+
 SetupLab and AILineStudio (AI line editor of the same suite):
 
 - SetupLab answers AILineStudio's "hello" on the suite channel (`VC_SUITE_SYNC_V1`), so AILineStudio shows it running.
 - When AILineStudio gives a changed AI line to the AI cars on the track being driven, SetupLab notes it once in its log. SetupLab keeps measuring the track's own AI line, so its computations do not change and nothing is shown on screen.
 - Without AILineStudio, or with a CSP lacking shared events, nothing changes.
 
-Offline test bench: 513 tests (3 new).
+Offline test bench: 514 tests (4 new).
 
 ## 1.0.0-beta.2.0.3 — 2026-11-30 — beta 2.0.3: your reference saved again from AC's menu
 
