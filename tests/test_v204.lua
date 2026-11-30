@@ -72,24 +72,14 @@ end
 tests['VS02 ligne modifiée donnée aux IA par AILineStudio : notée une fois au journal pour ce circuit, rien à l\'écran'] =
     function()
   -- sauvegarde d'avant le lancement : point de départ, jamais signalée
-  local h, app = boot({ store = { ['AILineStudio.reload'] = 'v=1;what=spline;key=monza;serial=4' } })
+  -- (AILineStudio.reload.suite depuis le 30/11/2026 ; AILineStudio.reload ne porte plus que les zones d'AdvancedIA)
+  local h, app = boot({ store = { ['AILineStudio.reload.suite'] = 'v=1;what=hints;key=monza;serial=4' } })
   for _ = 1, 60000 do
     frames(h, 1)
     if app.discoveryState == 'done' then break end
   end
   T.eq(app.discoveryState, 'done', 'découverte')
   local discovery = app.discovery
-  frames(h, 120)
-  T.eq(notices(h), 0, 'serial du lancement : rien dit')
-  -- autre circuit, autre ligne que fast_lane : rien
-  h.storeValues['AILineStudio.reload'] = 'v=1;what=spline;key=imola;serial=5'
-  frames(h, 90)
-  h.storeValues['AILineStudio.reload'] = 'v=1;what=zones;key=monza;serial=6'
-  frames(h, 90)
-  T.eq(notices(h), 0, 'autre circuit ou zones : rien dit')
-  -- ce circuit : noté une fois au journal, rien à l'écran
-  h.storeValues['AILineStudio.reload'] = 'v=1;what=spline;key=monza;serial=7'
-  frames(h, 90)
   local function logged()
     local n = 0
     for _, line in ipairs(h.cspLog) do
@@ -97,6 +87,22 @@ tests['VS02 ligne modifiée donnée aux IA par AILineStudio : notée une fois au
     end
     return n
   end
+  frames(h, 120)
+  T.eq(notices(h), 0, 'serial du lancement : rien dit')
+  -- autre circuit, indications, ancienne clé (zones d'AdvancedIA seulement) : rien
+  h.storeValues['AILineStudio.reload.suite'] = 'v=1;what=spline;key=imola;serial=5'
+  frames(h, 90)
+  h.storeValues['AILineStudio.reload.suite'] = 'v=1;what=hints;key=monza;serial=6'
+  frames(h, 90)
+  h.storeValues['AILineStudio.reload'] = 'v=1;what=spline;key=monza;serial=8'
+  frames(h, 90)
+  h.storeValues['AILineStudio.reload'] = 'v=1;what=zones;key=monza;serial=9'
+  frames(h, 90)
+  T.eq(notices(h), 0, 'autre circuit, indications, ancienne clé ou zones : rien dit')
+  T.eq(logged(), 0, 'rien au journal non plus')
+  -- ce circuit : noté une fois au journal, rien à l'écran
+  h.storeValues['AILineStudio.reload.suite'] = 'v=1;what=spline;key=monza;serial=10'
+  frames(h, 90)
   T.eq(logged(), 1, 'noté au journal')
   frames(h, 180)
   T.eq(logged(), 1, 'même serial : rien de plus')

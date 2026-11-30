@@ -346,16 +346,18 @@ end
 -- Suite VC (2.0.4, décision de Vincent du 30/11/2026 ; contrat d'AILineStudio, docs/CONTRACTS.md §2 et §4) :
 --   canal ac.broadcastSharedEvent « VC_SUITE_SYNC_V1 » : réponse « v=1;type=ack;from=SetupLab;release=<version> » à un
 --     « type=hello » d'une autre app (au plus une réponse toutes les K.suiteAckGap s ; SetupLab n'envoie jamais de hello) ;
---   clé ac.store « AILineStudio.reload » (v=1;what=spline;key=<track ou track__layout>;serial=<n>), lue au plus une fois
+--   clé ac.store « AILineStudio.reload.suite » (v=1;what=spline|hints;key=<track ou track__layout>;serial=<n> ; avant le
+--     30/11/2026 : « AILineStudio.reload », qui ne porte plus que les zones d'AdvancedIA), lue au plus une fois
 --     par seconde : une ligne modifiée donnée aux IA du circuit chargé (AILineStudio n'écrit plus les fichiers du circuit
 --     depuis le 30/11/2026 : physics.setAISpline, en mémoire) est notée une fois au journal. La ligne du circuit que lit
 --     SetupLab (ac.trackProgressToWorldCoordinate) ne change pas : aucune découverte relancée. Le serial lu au premier
---     passage sert de départ (une ligne d'avant le lancement n'est pas signalée).
+--     passage (ligne ou indications : serial commun) sert de départ (une ligne d'avant le lancement n'est pas signalée) ;
+--     what=hints n'est pas signalé.
 -- Sans ces fonctions de CSP, sans AILineStudio : rien ne se passe, rien n'est affiché.
 -- ---------------------------------------------------------------------------
 
 M.SUITE_CHANNEL = 'VC_SUITE_SYNC_V1'
-M.RELOAD_KEY = 'AILineStudio.reload'
+M.RELOAD_KEY = 'AILineStudio.reload.suite'
 
 function M.suiteNew()
   return { listening = nil, acks = 0, ackAt = nil, helloFrom = nil, readAt = nil, reloadText = nil, serial = nil }
@@ -397,7 +399,7 @@ function M.suiteMessage(s, host, data, now)
   return ok
 end
 
--- Une image (fil principal) : abonnement au canal (une fois), lecture de AILineStudio.reload au plus une fois par seconde.
+-- Une image (fil principal) : abonnement au canal (une fois), lecture de AILineStudio.reload.suite au plus une fois par seconde.
 -- Renvoie la clé du circuit quand AILineStudio vient de donner une ligne modifiée aux IA du circuit chargé, sinon nil.
 function M.suiteStep(s, host, now, release)
   s.release = release
@@ -417,11 +419,11 @@ function M.suiteStep(s, host, now, release)
   s.reloadText = text
   local t = M.suiteFields(text)
   local serial = t and tonumber(t.serial)
-  if t == nil or t.what ~= 'spline' or serial == nil or t.key == nil then return nil end
+  if t == nil or serial == nil or t.key == nil then return nil end
   local first = s.serial == nil
   local changed = serial ~= s.serial
   s.serial = serial
-  if first or not changed or not M.trackKeys(host)[t.key] then return nil end
+  if first or not changed or t.what ~= 'spline' or not M.trackKeys(host)[t.key] then return nil end
   return Util.truncate(t.key, 96)
 end
 

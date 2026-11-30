@@ -596,7 +596,7 @@ M.K = {
   companionStateMax = 240,    -- octets : taille maximale de SetupLab.state (contrat v1)
   companionStatePeriod = 1.0, -- s : SetupLab.state recomposé au plus à ce rythme (écrit seulement si une valeur change)
   suiteAckGap = 5.0,          -- s : au plus une réponse « ack » sur VC_SUITE_SYNC_V1 dans cet intervalle (2.0.4)
-  suiteReadPeriod = 1.0,      -- s : clé AILineStudio.reload relue au plus à ce rythme (2.0.4)
+  suiteReadPeriod = 1.0,      -- s : clé AILineStudio.reload.suite relue au plus à ce rythme (2.0.4)
   raycastHeight = 2.0,        -- départ du rayon au-dessus de la voiture (m)
   raycastLength = 10.0,       -- longueur du rayon (m)
 
