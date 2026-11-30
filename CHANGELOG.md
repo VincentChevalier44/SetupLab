@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.0.0-beta.2.0.3 — 2026-11-30 — beta 2.0.3: your reference saved again from AC's menu
+
+Why this update: a reference setup saved again from AC's setup menu was silently dropped from "Resume my reference", so step 1 offered nothing to load for it and the MEMORY tab called the file missing. From 1.5.4, click **Update** in the SetupLab window.
+
+- From now on, a reference saved again from AC's menu with the same settings (only the file's header changed) stays your reference, with nothing to do.
+- Saved again with other settings: step 1 says the reference has changed since it was validated and offers **Resume my reference as it is now**. One click keeps it as the reference with its current settings, loads it in the pits, then refines it. Without that click, SetupLab does not use it.
+- The MEMORY tab shows "Validated · file changed" for such a file instead of calling it missing.
+
+Offline test bench: 509 tests (1 new).
+
 ## 1.0.0-beta.2.0.2 — 2026-11-17 — beta 2.0.2: your faster changes kept, top speed in the last gear
 
 Why this update: drivers often fine-tune a SetupLab setup by hand in AC's setup menu, and those faster changes were lost at the next load. In game, a computed gearbox could also reach top speed before the last gear. A full review of the code then found several smaller defects. From 1.5.4, click **Update** in the SetupLab window.

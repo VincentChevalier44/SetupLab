@@ -202,7 +202,7 @@
 
 <header class="top">
   <div class="inner">
-    <span class="badge">Version 1.0 — bêta 2.0.2</span>
+    <span class="badge">Version 1.0 — bêta 2.0.3</span>
     <p class="switch"><a href="notice.html" hreflang="en">English version</a></p>
     <h1>SetupLab — notice d'utilisation</h1>
     <p class="lead">L'app Custom Shaders Patch qui calcule, explique et affine vos setups dans Assetto Corsa, en se calant sur vos propres tours.</p>
@@ -256,7 +256,7 @@
   <h2>2. Installation</h2>
   <ol>
     <li>Prérequis : Assetto Corsa avec <strong>Custom Shaders Patch 0.2.11</strong> (la version gratuite, installée par Content Manager) ou plus récent, previews payantes comprises.</li>
-    <li>Décompresser l'archive <code>SetupLab-1.0.0-beta.2.0.2.zip</code> dans <code>assettocorsa/apps/lua/</code> : elle contient déjà le dossier <code>SetupLab/</code>. Au final, <code>assettocorsa/apps/lua/SetupLab/</code> contient <code>SetupLab.lua</code> et <code>manifest.ini</code> (pas de dossier <code>SetupLab</code> dans un autre <code>SetupLab</code>). Pour mettre à jour : fermer Assetto Corsa, <strong>supprimer l'ancien dossier <code>apps/lua/SetupLab</code></strong>, puis décompresser la nouvelle archive. Vos réglages, la mémoire des circuits et vos setups sont gardés : ils sont rangés hors de ce dossier. Depuis la 1.5.4, SetupLab peut aussi se mettre à jour lui-même (voir plus bas).</li>
+    <li>Décompresser l'archive <code>SetupLab-1.0.0-beta.2.0.3.zip</code> dans <code>assettocorsa/apps/lua/</code> : elle contient déjà le dossier <code>SetupLab/</code>. Au final, <code>assettocorsa/apps/lua/SetupLab/</code> contient <code>SetupLab.lua</code> et <code>manifest.ini</code> (pas de dossier <code>SetupLab</code> dans un autre <code>SetupLab</code>). Pour mettre à jour : fermer Assetto Corsa, <strong>supprimer l'ancien dossier <code>apps/lua/SetupLab</code></strong>, puis décompresser la nouvelle archive. Vos réglages, la mémoire des circuits et vos setups sont gardés : ils sont rangés hors de ce dossier. Depuis la 1.5.4, SetupLab peut aussi se mettre à jour lui-même (voir plus bas).</li>
     <li>En jeu, ouvrir <strong>SetupLab</strong> depuis la barre d'apps ou l'écran de setup. Trois autres fenêtres existent : <strong>SetupLab Track</strong> (la même interface, ouverte depuis la barre d'apps en roulant : en course, on part sur la grille), <strong>SetupLab Overlay</strong> (en piste) et <strong>SetupLab Debug</strong> (diagnostic).</li>
   </ol>
     <h3>Mise à jour en jeu</h3>
@@ -291,7 +291,7 @@
     <li><b>Départ</b><span>Choisir le setup dont SetupLab part :
       <span class="btn primary">Mon setup actuel</span> (celui qui est dans la voiture : le vôtre, chargé depuis le menu de setup d'AC, ou celui par défaut),
       <span class="btn plain">Setup par défaut de la voiture</span> (chaque réglage à la valeur par défaut de la voiture, écrit dans <code>SetupLab_Defaut.ini</code> ; carburant, composé et réglages propres au script de la voiture restent tels quels), ou
-      <span class="btn primary">Reprendre ma référence vN</span> (votre setup validé sur ce circuit). Le choix active SetupLab et met ce setup dans la voiture, dans le même clic.</span></li>
+      <span class="btn primary">Reprendre ma référence vN</span> (votre setup validé sur ce circuit ; si ce fichier a été réenregistré depuis le menu de setup d'AC avec d'autres réglages, l'étape 1 le dit et propose <span class="btn primary">Reprendre ma référence telle qu'elle est</span>, qui la garde comme référence avec ses réglages actuels). Le choix active SetupLab et met ce setup dans la voiture, dans le même clic.</span></li>
     <li><b>Rouler</b><span>Après le minimum de tours propres (voir <a href="#minimum">Minimum</a>), SetupLab a le minimum d'informations : il l'annonce une fois en haut de l'écran (« v2 en préparation ») et <strong>continue d'analyser vos tours</strong> tant que vous restez en piste. À votre <strong>retour au stand</strong>, la version est annoncée prête.</span></li>
     <li><b>Essayer</b><span><span class="btn primary">Essayer v2</span> met le setup proposé dans la voiture, en un clic, au stand. Son fichier d'essai part à la Corbeille dès que le chargement est vérifié : rien n'est gardé avant la validation. Roulez au moins un tour propre avec. <span class="btn plain">Recommencer</span> remet le setup d'avant dans la voiture.</span></li>
     <li><b>Valider</b><span><span class="btn primary">Valider v2</span> la garde telle quelle, dans un nouveau fichier <code>…_v2.ini</code>. Pour refuser un réglage précis (par exemple l'aileron arrière) et garder le reste : <span class="btn plain">Modifier…</span> (voir <a href="#effets">Valider ou modifier</a>) ; la version gardée remplace alors l'essai dans la voiture. Elle devient votre référence pour ce circuit. SetupLab demande ensuite, à chaque validation : <span class="btn primary">Continuer l'affinage</span> (une nouvelle version avec vos prochains tours, à partir d'elle) ou <span class="btn plain">Figer v2</span>.</span></li>
@@ -358,7 +358,7 @@
     <li>Cliquer <span class="btn go">Charger le setup … dans la voiture</span> : un clic suffit.</li>
     <li>SetupLab copie d'abord le setup en cours quand cette copie sert (<code>SetupLab_Avant_chargement_….ini</code>, <code>SetupLab_Before_load_….ini</code> en anglais), charge le fichier, puis vérifie que la voiture a bien le setup prévu. La copie n'est pas faite quand la voiture a, sans retouche, un setup de SetupLab.</li>
   </ol>
-  <div class="note">Seul un fichier écrit par SetupLab peut être chargé : il le reconnaît à son nom et à l'empreinte de son contenu. Un fichier modifié depuis est refusé.</div>
+  <div class="note">Seul un fichier écrit par SetupLab peut être chargé : il le reconnaît à son nom et à l'empreinte de son contenu. Un fichier modifié depuis est refusé, sauf votre référence si vous choisissez <span class="btn primary">Reprendre ma référence telle qu'elle est</span> ; réenregistrée depuis le menu d'AC aux mêmes réglages, elle reste la référence.</div>
 </section>
 
 <section id="temps">
@@ -529,7 +529,7 @@
 
 <footer>
   <div class="inner">
-    SetupLab 1.0 — bêta 2.0.2 (<code>1.0.0-beta.2.0.2</code>) · Licence MIT ·
+    SetupLab 1.0 — bêta 2.0.3 (<code>1.0.0-beta.2.0.3</code>) · Licence MIT ·
     <a href="https://github.com/VincentChevalier44/SetupLab">github.com/VincentChevalier44/SetupLab</a><br>
     Assetto Corsa est une marque de Kunos Simulazioni. SetupLab est un projet indépendant.
   </div>
