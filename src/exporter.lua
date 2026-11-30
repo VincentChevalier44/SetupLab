@@ -114,10 +114,14 @@ end
 -- Test d'écriture du J0 (D17) : copie exacte du setup courant, relu au moment du clic.
 -- Aucun réglage n'est modifié ; le fichier apparaît dans la liste des setups d'AC.
 -- prefix (facultatif) : copie de sauvegarde avant un chargement (Config.exportBackupPrefix) ; stamp
--- (facultatif) : horodatage du nom déjà formé (heure locale), sinon epochSeconds en UTC.
-function M.saveCopy(host, epochSeconds, prefix, stamp)
-  local okT, text = call(get(host.ac, 'stringifyCurrentSetup'), true, false)
-  if not okT or type(text) ~= 'string' or #text == 0 then
+-- (facultatif) : horodatage du nom déjà formé (heure locale), sinon epochSeconds en UTC. text (facultatif) : texte du
+-- setup en cours déjà lu par l'appelant (issue n° 3 : repli sur la découverte quand CSP rend une copie vide).
+function M.saveCopy(host, epochSeconds, prefix, stamp, text)
+  if text == nil then
+    local okT, live = call(get(host.ac, 'stringifyCurrentSetup'), true, false)
+    text = okT and live or nil
+  end
+  if type(text) ~= 'string' or #text == 0 then
     return { ok = false, reason = 'setup courant illisible (ac.stringifyCurrentSetup)' }
   end
   local r = M.writeNew(host, (prefix or Config.exportTestPrefix) .. (stamp or Util.formatStamp(epochSeconds)), text)

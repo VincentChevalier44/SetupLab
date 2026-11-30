@@ -1943,7 +1943,7 @@ local function saveCopy()
     app.ui.message = 'Enregistrement impossible : ' .. app.inert
     return
   end
-  local r = Exporter.saveCopy(host, app.context and app.context.systemTime or 0, nil, fileStamp())
+  local r = Exporter.saveCopy(host, app.context and app.context.systemTime or 0, nil, fileStamp(), app.currentSetupText())
   app.writeTest = r
   if r.ok then
     app.ui.message = 'Copie du setup enregistrée : ' .. r.path .. ' (' .. r.bytes .. ' octets, relue et identique).'
@@ -2089,6 +2089,33 @@ local function changedSetting(d)
   end
   if liveCompound() ~= d.compoundIndex then return 'composé de pneus', live end
   return nil, live
+end
+
+-- Texte du setup en cours (issue n° 3, 18/11/2026 : CSP rend parfois une copie vide du setup au clic alors que la découverte
+-- l'avait lue en entier). Copie vide : le texte de la découverte, seulement si la voiture a encore exactement ses crans
+-- (tous relus à l'instant, aucun ajouté ni retiré) et son composé ; sinon nil (illisible, comme avant). Repli dit une fois
+-- par découverte au journal.
+function app.currentSetupText()
+  local ok, text = Util.call(Util.get(host.ac, 'stringifyCurrentSetup'), true, false)
+  if ok and type(text) == 'string' and #text > 0 then return text end
+  local d = app.discovery
+  local base = d and d.setup and d.setup.text
+  local was = d and d.setup and d.setup.spinners
+  if type(base) ~= 'string' or #base == 0 or type(was) ~= 'table' or #was == 0 then return nil end
+  local live = Datasource.readSetup(host, Util.syncContext(), d.car and d.car.ini['setup.ini'], d.car and d.car.ratios)
+  if #live.spinners ~= #was then return nil end
+  local values = {}
+  for _, sp in ipairs(was) do values[sp.name] = sp.value end
+  for _, sp in ipairs(live.spinners) do
+    if values[sp.name] == nil or values[sp.name] ~= sp.value then return nil end
+  end
+  if liveCompound() ~= d.compoundIndex then return nil end
+  if app.textFallbackSaid ~= d then
+    app.textFallbackSaid = d
+    log('INFO', 'setup_text', 'Copie du setup en cours vide (ac.stringifyCurrentSetup) : texte de la découverte repris, '
+      .. 'crans et composé de la voiture inchangés depuis')
+  end
+  return base
 end
 
 -- Calculs de setup : qualification (J4) et course (J6), mêmes garde-fous, même enregistrement.
@@ -2685,8 +2712,8 @@ app.qualiInCar = qualiInCar
 local SAME_IGNORED = { ABS = true, TRACTION_CONTROL = true }
 
 local function liveHasValues(target)
-  local ok, text = Util.call(Util.get(host.ac, 'stringifyCurrentSetup'), true, false)
-  if not (ok and type(text) == 'string') then return false, nil end
+  local text = app.currentSetupText()
+  if text == nil then return false, nil end
   local live = setupValues(text)
   for name, value in pairs(target) do
     local other = live[name]
@@ -2765,8 +2792,8 @@ end
 -- Le setup en cours est-il déjà un fichier gardé de SetupLab, intact sur le disque ? Son nom, ou nil : une copie
 -- de sauvegarde n'apporterait rien (réponse de Vincent : copie « seulement si utile »).
 local function liveKeptFile()
-  local ok, text = Util.call(Util.get(host.ac, 'stringifyCurrentSetup'), true, false)
-  if not (ok and type(text) == 'string') then return nil end
+  local text = app.currentSetupText()
+  if text == nil then return nil end
   local folder = Exporter.targetFolder(host)
   if folder == nil then return nil end
   local live = setupValues(text)
@@ -3062,8 +3089,8 @@ local function liveLastLoaded()
   local kind = app.lastLoadKind
   local loaded = kind and app.loaded[kind]
   if not (loaded and loaded.values) then return nil end
-  local ok, text = Util.call(Util.get(host.ac, 'stringifyCurrentSetup'), true, false)
-  if not (ok and type(text) == 'string') then return nil end
+  local text = app.currentSetupText()
+  if text == nil then return nil end
   if sameSetup(setupValues(text), loaded.values) then return loaded.name end
   return nil
 end
@@ -3112,8 +3139,8 @@ local function requestLoad(kind, where)
   -- compris : un chargement qui ne change qu'eux (pluie, niveau refusé) est un vrai chargement
   local already = liveHasValues(target)
   if already then
-    local okA, liveText = Util.call(Util.get(host.ac, 'stringifyCurrentSetup'), true, false)
-    local live = okA and type(liveText) == 'string' and setupValues(liveText) or nil
+    local liveText = app.currentSetupText()
+    local live = liveText and setupValues(liveText) or nil
     for section in pairs(SAME_IGNORED) do
       if live and target[section] ~= nil and live[section] ~= nil and target[section] ~= live[section] then already = false end
     end
@@ -3129,7 +3156,8 @@ local function requestLoad(kind, where)
     app.backupsSkipped = (app.backupsSkipped or 0) + 1
     backupRec = ownRecord(kept or last)
   else
-    local backup = Exporter.saveCopy(host, app.context and app.context.systemTime or 0, fileWords().backup, fileStamp())
+    local backup = Exporter.saveCopy(host, app.context and app.context.systemTime or 0, fileWords().backup, fileStamp(),
+      app.currentSetupText())
     app.writeTest = backup
     if not backup.ok then
       app.ui.message = 'Chargement annulé : copie de sauvegarde du setup en cours impossible (' .. tostring(backup.reason) .. ').'
@@ -3176,8 +3204,8 @@ local function adoptMenuLoad(d)
   for _, f in ipairs(keptFiles()) do
     if f.family == d.family then
       if live == nil then
-        local ok, text = Util.call(Util.get(host.ac, 'stringifyCurrentSetup'), true, false)
-        if not (ok and type(text) == 'string') then return false end
+        local text = app.currentSetupText()
+        if text == nil then return false end
         live = setupValues(text)
       end
       local values = setupValues(f.text)
@@ -4332,8 +4360,8 @@ function app.retouchTick()
   if pending == nil or app.inert or app.loadCheck or #app.fileOps > 0 or not carStopped() then return end
   local d = app.discovery
   if not (d and d.setup) then return end
-  local ok, liveText = Util.call(Util.get(host.ac, 'stringifyCurrentSetup'), true, false)
-  if not (ok and type(liveText) == 'string') then return end
+  local liveText = app.currentSetupText()
+  if liveText == nil then return end
   app.retouchPending = nil
   local live = setupValues(liveText)
   -- la référence la plus proche du setup de la voiture (moins de crans retouchés)
@@ -4498,8 +4526,8 @@ local function refineValidate(r, e)
   queueBackupCleanup()
   -- 1.5.3 (décisions de Vincent du 02/11/2026) : « Valider » met toujours la version gardée dans la voiture (après l'essai
   -- avec des effets refusés, ou validée sans essai) : l'affinage repart d'elle et vos tours la jugent
-  local okL, liveText = Util.call(Util.get(host.ac, 'stringifyCurrentSetup'), true, false)
-  local live = okL and type(liveText) == 'string' and setupValues(liveText) or nil
+  local liveText = app.currentSetupText()
+  local live = liveText and setupValues(liveText) or nil
   local keptValues = setupValues(e.text)
   local inCarSame = live ~= nil and sameSetup(live, keptValues)
   -- répartition de freinage et niveaux d'aide, hors de sameSetup : comparés au setup que SetupLab a mis dans la voiture

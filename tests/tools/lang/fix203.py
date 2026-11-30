@@ -14,4 +14,9 @@ EN = {
         'Your reference %s, changed since it was validated: kept as the reference with its current settings, loaded in '
         'the pits, then refined.',
     'Validé · fichier modifié': 'Validated · file changed',
+    # issue n° 3 : copie vide du setup en cours rendue par CSP au clic
+    'Copie du setup en cours vide (ac.stringifyCurrentSetup) : texte de la découverte repris, crans et composé de la '
+    'voiture inchangés depuis':
+        "Empty copy of the current setup (ac.stringifyCurrentSetup): the text read at discovery is used, the car's "
+        'settings and compound unchanged since',
 }

@@ -395,4 +395,53 @@ tests['J20 setup de course chargé : stratégie d\'arrêt réglée (pressions, c
   T.eq(app.perf.errors, 0)
 end
 
+-- Issue n° 3 (GitHub, 18/11/2026) : CSP rend une copie vide du setup en cours au clic, alors que la découverte l'avait lue en
+-- entier. Crans et composé inchangés depuis la découverte : son texte est repris (copie de sauvegarde, chargement, copie du
+-- J0) ; un cran changé : refus comme avant, rien n'est chargé.
+tests['J30 copie vide du setup au clic : texte de la découverte repris si la voiture n\'a pas changé, sinon refus'] = function()
+  local function blankAtClick(h)
+    local real = h.ac.stringifyCurrentSetup
+    local state = { blank = true }
+    h.ac.stringifyCurrentSetup = function(...)
+      if state.blank then return '' end
+      return real(...)
+    end
+    return state, real
+  end
+  -- setup de la voiture inchangé depuis la découverte
+  local h, app = ready()
+  local state, real = blankAtClick(h)
+  local original = real(true, false)
+  T.eq(app.discovery.setup.text, original, 'texte lu à la découverte')
+  clickLoad(h)
+  T.eq(#h.loadCalls, 1, 'chargé malgré la copie vide : ' .. tostring(app.ui.message))
+  T.eq(backups(h), 1, 'copie de sauvegarde écrite')
+  for path, text in pairs(h.written) do
+    if path:find(Config.exportBackupPrefix, 1, true) then T.eq(text, original, 'copie = setup de la voiture') end
+  end
+  local said = 0
+  for _, line in ipairs(h.cspLog) do
+    if line:find('texte de la découverte repris', 1, true) then said = said + 1 end
+  end
+  T.eq(said, 1, 'repli dit une fois au journal')
+  state.blank = false
+  T.ok(untilDone(h, app, function(a) return a.loadCheck == nil end))
+  T.ok(app.loadTest and app.loadTest.ok, tostring(app.loadTest and app.loadTest.reason))
+  T.eq(app.perf.errors, 0)
+  -- un cran changé depuis la découverte : le texte de la découverte ne prouve plus rien, refus et rien de chargé
+  h, app = ready()
+  state = blankAtClick(h)
+  local touched = h.spinners[1]
+  touched.value = touched.value + (touched.step or 1)
+  clickLoad(h)
+  T.eq(#h.loadCalls, 0, 'rien chargé')
+  T.eq(backups(h), 0, 'aucune copie')
+  T.contains(app.ui.message, 'copie de sauvegarde du setup en cours impossible')
+  -- « Enregistrer une copie du setup actuel » (J0) : même lecteur
+  touched.value = touched.value - (touched.step or 1)
+  app.handleIntents({ saveCopy = true })
+  T.ok(app.writeTest and app.writeTest.ok, tostring(app.writeTest and app.writeTest.reason))
+  T.eq(app.perf.errors, 0)
+end
+
 return tests
