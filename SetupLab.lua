@@ -1689,6 +1689,7 @@ end
 -- publié pour SpotterEngineer. Sans elles, rien ne change. Fil principal seulement (src/companion.lua).
 app.Companion = require('src/companion')
 app.companion = app.Companion.new()
+app.suite = app.Companion.suiteNew()
 app.companionTrial = { version = nil, laps = 0, tid = 0 }
 
 function app.companionVerdict(lapId) return app.Companion.lapVerdict(app.companion, lapId) end
@@ -1802,6 +1803,15 @@ function app.companionTick(sim)
   if not app.inert and (app.now >= (app.companionStateAt or 0) or app.now < (app.companionStateAt or 0) - 2) then
     app.companionStateAt = app.now + K.companionStatePeriod
     C.publish(c, host, C.stateText(app.companionState()))
+  end
+  -- suite VC (2.0.4, décision de Vincent du 30/11/2026) : « hello » d'AILineStudio répondu ; ligne IA réenregistrée pour ce
+  -- circuit dite une fois (prise au prochain chargement du circuit : AC garde en mémoire celle du début de la séance)
+  local reloaded = C.suiteStep(app.suite, host, app.now, Config.version)
+  if reloaded then
+    local text = 'Ligne IA de ' .. reloaded .. ' réenregistrée par AILineStudio : SetupLab la prendra au prochain chargement '
+      .. 'du circuit (AC garde celle du début de la séance).'
+    log('INFO', 'suite', text)
+    Util.call(Util.get(host.ac, 'setMessage'), L.t('SetupLab : nouvelle ligne IA'), L.t(text), nil, K.alertSeconds)
   end
 end
 

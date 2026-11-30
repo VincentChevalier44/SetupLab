@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased — beta 2.0.4
+
+SetupLab and AILineStudio (AI line editor of the same suite):
+
+- SetupLab answers AILineStudio's "hello" on the suite channel (`VC_SUITE_SYNC_V1`), so AILineStudio shows it running.
+- When AILineStudio saves the AI line of the track being driven again, SetupLab says so once (log and top of the screen): the new line is used the next time the track is loaded, since AC keeps the line it loaded at the start of the session. No discovery is restarted.
+- Without AILineStudio, or with a CSP lacking shared events, nothing changes.
+
+Offline test bench: 513 tests (3 new).
+
 ## 1.0.0-beta.2.0.3 — 2026-11-30 — beta 2.0.3: your reference saved again from AC's menu
 
 Why this update: a reference setup saved again from AC's setup menu was silently dropped from "Resume my reference", so step 1 offered nothing to load for it and the MEMORY tab called the file missing. A player also reported (GitHub issue #3) a load cancelled because CSP returned an empty copy of the current setup at the moment of the click. From 1.5.4, click **Update** in the SetupLab window.

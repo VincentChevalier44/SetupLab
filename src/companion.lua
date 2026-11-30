@@ -342,4 +342,87 @@ function M.publish(c, host, text)
   return ok
 end
 
+-- ---------------------------------------------------------------------------
+-- Suite VC (2.0.4, décision de Vincent du 30/11/2026 ; contrat d'AILineStudio, docs/CONTRACTS.md §2 et §4) :
+--   canal ac.broadcastSharedEvent « VC_SUITE_SYNC_V1 » : réponse « v=1;type=ack;from=SetupLab;release=<version> » à un
+--     « type=hello » d'une autre app (au plus une réponse toutes les K.suiteAckGap s ; SetupLab n'envoie jamais de hello) ;
+--   clé ac.store « AILineStudio.reload » (v=1;what=spline;key=<track ou track__layout>;serial=<n>), lue au plus une fois
+--     par seconde : une ligne IA réenregistrée pour le circuit chargé est signalée une fois. SetupLab lit la ligne qu'AC a
+--     chargée au début de la séance (ac.trackProgressToWorldCoordinate) : la nouvelle ligne n'est prise qu'au prochain
+--     chargement du circuit, aucune découverte n'est relancée. Le serial lu au premier passage sert de départ (une
+--     sauvegarde d'avant le lancement n'est pas signalée).
+-- Sans ces fonctions de CSP, sans AILineStudio : rien ne se passe, rien n'est affiché.
+-- ---------------------------------------------------------------------------
+
+M.SUITE_CHANNEL = 'VC_SUITE_SYNC_V1'
+M.RELOAD_KEY = 'AILineStudio.reload'
+
+function M.suiteNew()
+  return { listening = nil, acks = 0, ackAt = nil, helloFrom = nil, readAt = nil, reloadText = nil, serial = nil }
+end
+
+-- Texte « v=1;clé=valeur;… » d'une app de la suite (240 octets au plus) : table des champs, ou nil.
+function M.suiteFields(text)
+  if type(text) ~= 'string' or #text == 0 or #text > K.companionStateMax then return nil end
+  local t = {}
+  for k, v in text:gmatch('([%w_]+)=([^;]*)') do t[k] = v end
+  if t.v ~= '1' then return nil end
+  return t
+end
+
+-- Clés possibles du circuit chargé, selon AILineStudio : « track », ou « track__layout » (caractères hors [%w_-]
+-- remplacés par « _ » dans ses noms de fichiers : les deux formes sont acceptées).
+function M.trackKeys(host)
+  local keys = {}
+  local okT, track = call(get(host.ac, 'getTrackID'))
+  if not (okT and type(track) == 'string' and track ~= '') then return keys end
+  local okL, layout = call(get(host.ac, 'getTrackLayout'))
+  local key = track
+  if okL and type(layout) == 'string' and layout ~= '' then key = track .. '__' .. layout end
+  keys[key] = true
+  keys[(key:gsub('[^%w_%-]', '_'))] = true
+  return keys
+end
+
+-- Message reçu sur le canal (appelé par CSP à la mise à jour suivante du script) : un hello reçoit un ack.
+function M.suiteMessage(s, host, data, now)
+  local t = M.suiteFields(data)
+  if t == nil or t.type ~= 'hello' or t.from == nil or t.from == '' or t.from == 'SetupLab' then return false end
+  if s.ackAt ~= nil and now >= s.ackAt and now < s.ackAt + K.suiteAckGap then return false end
+  local ok = call(get(host.ac, 'broadcastSharedEvent'), M.SUITE_CHANNEL,
+    'v=1;type=ack;from=SetupLab;release=' .. tostring(s.release or Config.version))
+  if ok then
+    s.ackAt, s.acks, s.helloFrom = now, s.acks + 1, Util.truncate(t.from, 24)
+  end
+  return ok
+end
+
+-- Une image (fil principal) : abonnement au canal (une fois), lecture de AILineStudio.reload au plus une fois par seconde.
+-- Renvoie la clé du circuit quand une nouvelle ligne IA vient d'être enregistrée pour le circuit chargé, sinon nil.
+function M.suiteStep(s, host, now, release)
+  s.release = release
+  if s.listening == nil then
+    local on = get(host.ac, 'onSharedEvent')
+    if on == nil then
+      s.listening = false
+    else
+      s.listening = call(on, M.SUITE_CHANNEL, function(data) M.suiteMessage(s, host, data, s.now or now) end) == true
+    end
+  end
+  s.now = now
+  if s.readAt ~= nil and now >= s.readAt and now < s.readAt + K.suiteReadPeriod then return nil end
+  s.readAt = now
+  local okL, text = call(get(host.ac, 'load'), M.RELOAD_KEY)
+  if not (okL and type(text) == 'string') or text == s.reloadText then return nil end
+  s.reloadText = text
+  local t = M.suiteFields(text)
+  local serial = t and tonumber(t.serial)
+  if t == nil or t.what ~= 'spline' or serial == nil or t.key == nil then return nil end
+  local first = s.serial == nil
+  local changed = serial ~= s.serial
+  s.serial = serial
+  if first or not changed or not M.trackKeys(host)[t.key] then return nil end
+  return Util.truncate(t.key, 96)
+end
+
 return M
