@@ -6,6 +6,7 @@
 local Util = require('src/util')
 local Config = require('src/config')
 local TrackModel = require('src/track_model')
+local SetupSpace = require('src/setup_space')
 local K = Config.K
 
 local M = {}
@@ -700,6 +701,35 @@ function M.readSpinners(host, tick, setupIni, ratios)
   return nil, why
 end
 
+-- Libellés des fichiers de langue d'AC (system/locales/setup/*.ini, section [SETUP], clés INTERNAL_* seulement) -> clé
+-- (issue n° 3 : CSP 0.3.1 nomme « 1er rapport » le cran INTERNAL_GEAR_2). Un libellé donné à deux clés est retiré. Lu une
+-- fois par lancement, seulement si un cran n'a pas un nom de section.
+local localeNames = nil
+function M.setupLocaleNames(host)
+  if localeNames then return localeNames end
+  local names, twice = {}, {}
+  local root = folder(host.ac, 'Root')
+  local dir = root and (root .. '/system/locales/setup') or nil
+  local list = dir and listOf(call(get(host.io, 'scanDir'), dir, '*.ini')) or nil
+  for i = 1, min(list and #list or 0, K.maxLocaleFiles) do
+    local okL, text = call(get(host.io, 'load'), dir .. '/' .. tostring(list[i]))
+    if okL and type(text) == 'string' and #text <= K.maxLocaleBytes then
+      local ini = Util.parseIni(text)
+      local section = ini.sections.SETUP
+      for key, label in pairs(type(section) == 'table' and section or {}) do
+        if type(key) == 'string' and key:match('^INTERNAL_') and type(label) == 'string' and label ~= '' then
+          if names[label] ~= nil and names[label] ~= key then twice[label] = true end
+          names[label] = key
+        end
+      end
+    end
+  end
+  for label in pairs(twice) do names[label] = nil end
+  localeNames = names
+  return names
+end
+function M.resetLocaleNames() localeNames = nil end
+
 function M.readSetup(host, ctx, setupIni, ratios)
   local ac = host.ac
   local s = { spinners = {}, tabs = {}, text = nil, file = nil }
@@ -719,6 +749,27 @@ function M.readSetup(host, ctx, setupIni, ratios)
   else
     -- avis de wattu (Overtake, 10/11/2026) : ce que CSP a rendu est gardé pour le journal (texte vide, nombre, nil…)
     s.textReason = okt and (type(text) == 'string' and 'vide' or ('type ' .. type(text))) or text
+  end
+  -- issue n° 3 (05/12/2026) : copie vide -> fichier reconstruit depuis les crans de CSP (jamais depuis setup.ini : ces crans
+  -- viennent eux-mêmes de la copie) ; copie lue -> contre-épreuve de la reconstruction, pour le J0
+  if #s.spinners > 0 and s.spinnerSource ~= 'setup.ini' then
+    local okc, car = call(get(ac, 'getCar'), 0)
+    local compound = okc and num(car, 'compoundIndex') or nil
+    local locale = function() return M.setupLocaleNames(host) end
+    if s.file then
+      s.rebuild = SetupSpace.rebuildCheck(s.spinners, s.file, locale, compound)
+    else
+      local values, why = SetupSpace.sectionValues(s.spinners, locale, compound)
+      local built = values and SetupSpace.withSections(nil, values, callString(get(ac, 'getCarID'), 0)) or nil
+      if built then
+        s.text, s.textRebuilt, s.sectionValues = built, true, values
+        s.file = Util.parseIni(s.text, {
+          maxBytes = K.maxTextBytes, maxSections = K.maxIniSections, maxKeys = K.maxIniKeys, maxValueChars = K.maxValueChars,
+        }, ctx.tick)
+      else
+        s.rebuildReason = why or 'voiture illisible (ac.getCarID)'
+      end
+    end
   end
 
   local oke, editable = call(get(ac, 'isSetupAvailableToEdit'))

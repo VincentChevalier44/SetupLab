@@ -232,8 +232,9 @@ tests['D08 setup : crans, contenu, comparaison d\'encodage'] = function()
   local broken = Datasource.readSetup(host('lamborghini_huracan_gt3_evo2', 'spa',
     { throwing = { 'ac.stringifyCurrentSetup', 'ac.getCarSetupState', 'ac.getSetupTabs' } }), SYNC)
   T.ok(broken.textReason:find('erreur simulée'))
-  T.eq(broken.file, nil)
-  T.eq(#broken.comparison.missing, #broken.spinners)
+  -- 2.0.4 (issue n° 3) : copie de CSP illisible, fichier reconstruit depuis les crans ; la raison de CSP reste dite
+  T.ok(broken.textRebuilt and broken.file ~= nil, 'reconstruit : ' .. tostring(broken.rebuildReason))
+  T.eq(broken.rebuild, nil, 'pas de contre-épreuve sans copie de CSP')
   T.eq(Datasource.copySpinner({ name = 'X' }), nil, 'cran incomplet ignoré')
   T.eq(Datasource.copySpinner(Fake.strict({ name = 'X', min = 0, max = 1, value = 0 }, 's')).label, 'X')
 end

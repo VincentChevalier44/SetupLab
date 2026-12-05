@@ -409,10 +409,35 @@ function M.evaluate(static, d)
       #setup.spinners > 0 and (#setup.spinners .. ' réglages, ' .. visible .. ' visibles, ' .. readOnly .. ' verrouillés'
         .. (fromIni and ' ; déduits de setup.ini (crans de CSP illisibles)' or ''))
       or ('aucun réglage lu : ' .. tostring(setup.spinnerReason)))
-    add('setup_text', 'Contenu du setup courant', setup.file and M.AVAILABLE or M.UNAVAILABLE,
-      setup.file and (#setup.file.order .. ' sections') or tostring(setup.textReason))
+    if setup.textRebuilt then
+      -- issue n° 3 (05/12/2026) : copie de CSP vide, fichier reconstruit depuis les crans
+      add('setup_text', 'Contenu du setup courant', M.PENDING, 'copie de CSP ' .. tostring(setup.textReason)
+        .. ' : reconstruit depuis les crans, ' .. #setup.file.order .. ' sections')
+    else
+      add('setup_text', 'Contenu du setup courant', setup.file and M.AVAILABLE or M.UNAVAILABLE,
+        setup.file and (#setup.file.order .. ' sections') or (tostring(setup.textReason)
+          .. (setup.rebuildReason and (' ; reconstruction depuis les crans impossible : ' .. setup.rebuildReason) or '')))
+    end
+    local rb = setup.rebuild
+    if rb and rb.reason then
+      add('setup_rebuild', 'Fichier reconstruit depuis les crans', M.PENDING, 'impossible : ' .. rb.reason)
+    elseif rb then
+      local detail = rb.matched .. '/' .. rb.total .. ' sections identiques à la copie de CSP'
+      if #rb.mismatched > 0 then
+        local first = rb.mismatched[1]
+        detail = detail .. ' ; ' .. #rb.mismatched .. ' écart(s), ex. ' .. first.section .. ' ' .. Util.fmt(first.built, 0)
+          .. ' / copie ' .. Util.fmt(first.file, 0)
+      end
+      if #rb.missing > 0 then detail = detail .. ' ; absentes de la copie : ' .. listText(rb.missing) end
+      if #rb.fileOnly > 0 then detail = detail .. ' ; seulement dans la copie : ' .. listText(rb.fileOnly) end
+      add('setup_rebuild', 'Fichier reconstruit depuis les crans',
+        (rb.matched == rb.total and #rb.fileOnly == 0) and M.AVAILABLE or M.PENDING, detail)
+    end
     local c = setup.comparison
-    if fromIni then
+    if setup.textRebuilt then
+      add('setup_encoding', 'Cohérence crans / fichier', M.PENDING, 'non vérifiable : fichier reconstruit depuis les crans '
+        .. '(copie de CSP vide)')
+    elseif fromIni then
       -- crans déduits du setup en cours lui-même : la comparaison serait circulaire ; verrous et valeurs par défaut absents
       add('setup_encoding', 'Cohérence crans / fichier', M.PENDING, 'non vérifiable : crans déduits de setup.ini (réglages '
         .. 'verrouillés par la série et setup par défaut de la voiture inconnus)')

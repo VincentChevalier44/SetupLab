@@ -662,6 +662,132 @@ function M.render(currentText, values)
   return table.concat(lines, '\n') .. '\n', nil
 end
 
+-- ---------------------------------------------------------------------------
+-- Fichier de setup reconstruit depuis les crans (issue n° 3, rapports du 01 et 03/12/2026 : sur certaines versions de CSP,
+-- ac.stringifyCurrentSetup rend une copie vide dès la découverte, en ligne comme hors ligne). Un fichier de setup d'AC n'a
+-- qu'une section par réglage (VALUE = cran), plus [CAR] MODEL, [TYRES] (composé monté), et des métadonnées ([ABOUT],
+-- [__EXT_PATCH]) : 761 fichiers écrits par AC relus le 05/12/2026. Reconstruit avec les crans relus à l'instant, il est
+-- le setup exact de la voiture ; un réglage sans nom de section certain : refus, jamais de devinette.
+-- ---------------------------------------------------------------------------
+
+-- Nom de section du fichier pour un cran de CSP, ou nil. locale : table libellé -> clé des fichiers de langue d'AC
+-- (system/locales/setup, clés INTERNAL_*), ou fonction qui la rend (lue seulement si un nom n'est pas un identifiant :
+-- CSP 0.3.1 donne « 1er rapport » au lieu de INTERNAL_GEAR_2).
+function M.fileSectionOf(name, locale)
+  if type(name) ~= 'string' or name == '' then return nil end
+  if name == 'COMPOUND' then return 'TYRES' end
+  local gear = tonumber(name:match('^GEAR_(%d+)$'))
+  if gear then return 'INTERNAL_GEAR_' .. (gear + 1) end
+  -- rapport final : FINAL_RATIO dans les fichiers écrits par AC (jamais INTERNAL_FINAL_RATIO)
+  if name == 'FINAL_GEAR_RATIO' or name == 'INTERNAL_FINAL_RATIO' then return 'FINAL_RATIO' end
+  if name:match('^[%u%d_]+$') then return name end
+  -- libellé d'un fichier de langue (« 1er rapport », mais aussi « Finale », d'un seul mot) avant tout autre nom
+  if type(locale) == 'function' then locale = locale() end
+  local key = type(locale) == 'table' and locale[name] or nil
+  if type(key) == 'string' and key:match('^[%u%d_]+$') then return M.fileSectionOf(key) end
+  if name:match('^[%w_]+$') then return name end
+  return nil
+end
+
+-- Valeurs du fichier d'après les crans : { [section] = cran entier }, composé monté compris (cran COMPOUND, sinon
+-- compoundIndex), ou nil et la raison. Tous les crans comptent, verrouillés et cachés compris : le fichier est complet.
+function M.sectionValues(spinners, locale, compoundIndex)
+  if type(spinners) ~= 'table' or #spinners == 0 then return nil, 'aucun réglage lu' end
+  local out = {}
+  for _, sp in ipairs(spinners) do
+    local section = M.fileSectionOf(sp.name, locale)
+    if section == nil then return nil, 'réglage sans nom de section connu : ' .. tostring(sp.name) end
+    local v = sp.value
+    if type(v) ~= 'number' or v ~= v or v == math.huge or v == -math.huge or v ~= floor(v) then
+      return nil, 'valeur illisible : ' .. section
+    end
+    if out[section] ~= nil then return nil, 'deux réglages pour la même section : ' .. section end
+    out[section] = v
+  end
+  if out.TYRES == nil then
+    if type(compoundIndex) ~= 'number' or compoundIndex < 0 or compoundIndex ~= floor(compoundIndex) then
+      return nil, 'composé monté illisible'
+    end
+    out.TYRES = compoundIndex
+  end
+  return out
+end
+
+-- Texte d'un fichier de setup d'AC : sur base (copie de CSP lue plus tôt), chaque section de values prend sa VALUE et une
+-- section absente est ajoutée ; sans base, [CAR] MODEL=carId et les sections par ordre alphabétique, comme AC. nil si la
+-- voiture est illisible.
+function M.withSections(base, values, carId)
+  local names = {}
+  for name in pairs(values) do names[#names + 1] = name end
+  table.sort(names)
+  if type(base) == 'string' and base ~= '' then
+    local present = {}
+    local current = nil
+    for line in (base:gsub('\r\n', '\n') .. '\n'):gmatch('([^\n]*)\n') do
+      local name = line:match('^%s*%[([^%]]+)%]%s*$')
+      if name then current = name elseif current and line:match('^%s*VALUE%s*=') then present[current] = true end
+    end
+    -- section de la copie sous l'autre nom de la boîte (GEAR_n / FINAL_GEAR_RATIO) : mise à jour là, jamais en double
+    local target = {}
+    for _, name in ipairs(names) do
+      local gear = tonumber(name:match('^INTERNAL_GEAR_(%d+)$'))
+      local alt = (gear and gear >= 2 and ('GEAR_' .. (gear - 1))) or (name == 'FINAL_RATIO' and 'FINAL_GEAR_RATIO') or nil
+      if not present[name] and alt and present[alt] then target[alt] = values[name] else target[name] = values[name] end
+    end
+    local text = M.renderOptional(base, target)
+    local extra = {}
+    for _, name in ipairs(names) do
+      if target[name] ~= nil and not present[name] then
+        extra[#extra + 1] = '[' .. name .. ']\nVALUE=' .. string.format('%d', values[name]) .. '\n'
+      end
+    end
+    if #extra == 0 then return text end
+    if text:sub(-1) ~= '\n' then text = text .. '\n' end
+    return text .. '\n' .. table.concat(extra, '\n')
+  end
+  if type(carId) ~= 'string' or not carId:match('^[%w_%-%.]+$') then return nil end
+  names[#names + 1] = 'CAR'
+  table.sort(names)
+  local parts = {}
+  for _, name in ipairs(names) do
+    if name == 'CAR' then
+      parts[#parts + 1] = '[CAR]\nMODEL=' .. carId .. '\n'
+    else
+      parts[#parts + 1] = '[' .. name .. ']\nVALUE=' .. string.format('%d', values[name]) .. '\n'
+    end
+  end
+  return table.concat(parts, '\n')
+end
+
+-- Contre-épreuve quand CSP donne sa copie (fichier parsé) : le fichier reconstruit aurait-il les mêmes sections et les
+-- mêmes valeurs ? { total, matched, mismatched = { { section, built, file } }, missing = { sections }, fileOnly = { sections
+-- à VALUE de la copie de CSP sans cran } } ou { reason } si la reconstruction est impossible.
+function M.rebuildCheck(spinners, file, locale, compoundIndex)
+  local values, why = M.sectionValues(spinners, locale, compoundIndex)
+  if values == nil then return { reason = why } end
+  local r = { total = 0, matched = 0, mismatched = {}, missing = {}, fileOnly = {} }
+  local names = {}
+  for name in pairs(values) do names[#names + 1] = name end
+  table.sort(names)
+  for _, name in ipairs(names) do
+    r.total = r.total + 1
+    local raw = type(file) == 'table' and type(file.sections) == 'table' and file.sections[name] and file.sections[name].VALUE
+    local v = tonumber(raw)
+    if v == nil then
+      r.missing[#r.missing + 1] = name
+    elseif v == values[name] then
+      r.matched = r.matched + 1
+    else
+      r.mismatched[#r.mismatched + 1] = { section = name, built = values[name], file = v }
+    end
+  end
+  for _, section in ipairs(type(file) == 'table' and file.order or {}) do
+    local sec = file.sections[section]
+    if values[section] == nil and type(sec) == 'table' and sec.VALUE ~= nil then r.fileOnly[#r.fileOnly + 1] = section end
+  end
+  return r
+end
+
 -- Distance au setup actuel (somme des écarts relatifs au rayon de chaque variable), pour départager
 -- deux setups de temps égal (§10.4).
 function M.distance(vars, deltas)

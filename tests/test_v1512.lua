@@ -372,11 +372,13 @@ end
 
 -- Avis de wattu (Overtake, 10/11/2026, « Setup not saved: current setup unreadable »), reproduit au banc le 12/11/2026 :
 -- seul un CSP qui rend une copie vide du setup en cours partout le produit (pas seulement dans la coroutine de la
--- découverte : la relecture au clic suffisait déjà). Message : cause et action ; réponse de CSP au journal.
-tests["WA01 copie vide du setup en cours : enregistrement refusé avec la cause et l'action ; vide en tâche seulement : enregistré"] =
+-- découverte : la relecture au clic suffisait déjà). 2.0.4 (issue n° 3) : le fichier est reconstruit depuis les crans et
+-- l'enregistrement passe ; un cran sans nom de section connu : refus, cause et action dites, réponse de CSP au journal.
+tests["WA01 copie vide du setup en cours : fichier reconstruit depuis les crans ; cran au nom inconnu : refus avec la cause"] =
     function()
-  local function run(everywhere)
+  local function run(everywhere, prepare)
     local h = Fake.new({ car = require('fixtures/cars/lamborghini_huracan_gt3_evo2'), track = require('fixtures/tracks/monza') })
+    if prepare then prepare(h) end
     local real = h.ac.stringifyCurrentSetup
     h.ac.stringifyCurrentSetup = function(...)
       if everywhere or coroutine.running() ~= nil then return '' end
@@ -399,7 +401,19 @@ tests["WA01 copie vide du setup en cours : enregistrement refusé avec la cause 
     app.handleIntents({ qualiSave = true })
     return h, app
   end
+  -- copie vide partout : reconstruite depuis les crans, enregistrée
   local h, app = run(true)
+  T.ok(app.discovery.setup.textRebuilt, 'fichier reconstruit à la découverte')
+  T.ok(app.saved.quali ~= nil, 'enregistré : ' .. tostring(app.ui.message))
+  local written = h.written[app.saved.quali.path]
+  T.contains(written, '[CAR]\nMODEL=lamborghini_huracan_gt3_evo2')
+  T.contains(written, '[TYRES]\nVALUE=')
+  -- un cran au nom inconnu : rien sur quoi écrire ; cause, action et raison au journal
+  h, app = run(true, function(host)
+    for _, sp in ipairs(host.spinners) do
+      if sp.name == 'TOE_OUT_LF' then sp.name = 'Pince ment ?' end
+    end
+  end)
   T.ok(app.ui.message:find('copie vide du setup en cours', 1, true), app.ui.message)
   T.ok(app.ui.message:find('rapport J0', 1, true), 'action dite')
   local L = require('src/i18n')
@@ -408,9 +422,12 @@ tests["WA01 copie vide du setup en cours : enregistrement refusé avec la cause 
   L.set('fr')
   local logged = false
   for _, line in ipairs(h.cspLog) do
-    if line:find('stringifyCurrentSetup : découverte vide, relecture vide', 1, true) then logged = true end
+    if line:find('stringifyCurrentSetup : découverte vide, relecture vide ; reconstruction depuis les crans impossible : '
+        .. 'réglage sans nom de section connu : Pince ment ?', 1, true) then
+      logged = true
+    end
   end
-  T.ok(logged, 'réponse de CSP au journal')
+  T.ok(logged, 'réponse de CSP et raison au journal')
   h, app = run(false)
   T.ok(app.saved.quali ~= nil, 'vide dans la tâche seulement : enregistré (' .. tostring(app.ui.message) .. ')')
 end

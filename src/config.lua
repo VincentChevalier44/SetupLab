@@ -269,6 +269,8 @@ M.K = {
   maxWings = 16,
   maxReportChars = 120000,
   maxSetupTabs = 32,          -- onglets du menu de setup lus au plus
+  maxLocaleFiles = 32,        -- fichiers de langue d'AC (system/locales/setup) lus au plus (issue n° 3)
+  maxLocaleBytes = 65536,     -- taille d'un fichier de langue lu au plus
   maxPitSpinners = 32,        -- réglages du menu d'arrêt lus au plus
   -- longueurs gardées des textes lus dans CSP ou dans les fichiers (données non fiables)
   textMax = { error = Util.ERROR_MAX, name = 64, label = 96, units = 24, flag = 16, value = 128, path = 260,

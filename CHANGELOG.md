@@ -2,6 +2,12 @@
 
 ## Unreleased — beta 2.0.4
 
+Current setup unreadable (issue #3, further reports):
+
+- On some CSP versions, CSP returns an empty copy of the current setup from the start, not only at the moment of a click. SetupLab then writes the setup file itself from the car's settings, read at that moment: an AC setup file holds one value per setting, plus the car and the fitted tyres, so this file is the car's exact setup. The backup copy before a load, the load, "Save a copy of the current setup" and saving a proposed setup work again.
+- When CSP gives a setting its translated label instead of its name (gears shown as "1st gear" in your language), SetupLab finds the name in AC's own language files. A setting it cannot name for certain is never guessed: nothing is loaded and the setting is named.
+- When CSP's copy is readable, the DIAGNOSTICS tab compares it with the file SetupLab would rebuild, section by section.
+
 Race weekend (practice, then qualifying, then race):
 
 - When practice ends and qualifying starts, SetupLab no longer starts again from zero. The setup in the car stays recognised, the starting point you chose is kept, and the fast-lap refinement carries on with its versions (a version on trial stays on trial, the numbering continues). A version validated during qualifying becomes your qualifying reference.
@@ -14,7 +20,7 @@ SetupLab and AILineStudio (AI line editor of the same suite):
 - When AILineStudio gives a changed AI line to the AI cars on the track being driven, SetupLab notes it once in its log. SetupLab keeps measuring the track's own AI line, so its computations do not change and nothing is shown on screen.
 - Without AILineStudio, or with a CSP lacking shared events, nothing changes.
 
-Offline test bench: 514 tests (4 new).
+Offline test bench: 516 tests (6 new).
 
 ## 1.0.0-beta.2.0.3 — 2026-11-30 — beta 2.0.3: your reference saved again from AC's menu
 

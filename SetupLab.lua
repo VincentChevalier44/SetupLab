@@ -2123,17 +2123,31 @@ local function changedSetting(d)
 end
 
 -- Texte du setup en cours (issue n° 3, 18/11/2026 : CSP rend parfois une copie vide du setup au clic alors que la découverte
--- l'avait lue en entier). Copie vide : le texte de la découverte, seulement si la voiture a encore exactement ses crans
--- (tous relus à l'instant, aucun ajouté ni retiré) et son composé ; sinon nil (illisible, comme avant). Repli dit une fois
--- par découverte au journal.
+-- l'avait lue en entier). Copie vide : le fichier reconstruit depuis les crans relus à l'instant (rapports du 01 et
+-- 03/12/2026 : copie vide dès la découverte sur certaines versions de CSP), posé sur la copie de la découverte quand CSP
+-- l'avait donnée (ses métadonnées gardées) ; reconstruction impossible : le texte de la découverte, seulement si la voiture
+-- a encore exactement ses crans et son composé ; sinon nil (illisible, comme avant). Repli dit une fois par découverte.
 function app.currentSetupText()
   local ok, text = Util.call(Util.get(host.ac, 'stringifyCurrentSetup'), true, false)
   if ok and type(text) == 'string' and #text > 0 then return text end
   local d = app.discovery
+  local live = Datasource.readSetup(host, Util.syncContext(), d and d.car and d.car.ini['setup.ini'],
+    d and d.car and d.car.ratios)
   local base = d and d.setup and d.setup.text
+  if live.sectionValues then
+    local rebuilt = live.text
+    if type(base) == 'string' and #base > 0 and not d.setup.textRebuilt then
+      rebuilt = SetupSpace.withSections(base, live.sectionValues) or rebuilt
+    end
+    if app.textFallbackSaid ~= d then
+      app.textFallbackSaid = d
+      log('INFO', 'setup_text', 'Copie du setup en cours vide (ac.stringifyCurrentSetup) : fichier reconstruit depuis les '
+        .. #live.spinners .. ' crans de la voiture, relus à l\'instant')
+    end
+    return rebuilt
+  end
   local was = d and d.setup and d.setup.spinners
   if type(base) ~= 'string' or #base == 0 or type(was) ~= 'table' or #was == 0 then return nil end
-  local live = Datasource.readSetup(host, Util.syncContext(), d.car and d.car.ini['setup.ini'], d.car and d.car.ratios)
   if #live.spinners ~= #was then return nil end
   local values = {}
   for _, sp in ipairs(was) do values[sp.name] = sp.value end
@@ -2400,7 +2414,8 @@ local function proposalOf(kind)
     -- avis de wattu (Overtake, 10/11/2026), reproduit au banc : CSP rend une copie vide du setup en cours, à la découverte
     -- comme au clic ; rien sur quoi écrire. Cause et action dites, réponse de CSP au journal.
     log('WARN', kind .. '_save', 'ac.stringifyCurrentSetup : découverte ' .. tostring(d.setup.textReason) .. ', relecture '
-      .. tostring(live.textReason))
+      .. tostring(live.textReason) .. (live.rebuildReason and (' ; reconstruction depuis les crans impossible : '
+        .. live.rebuildReason) or ''))
     return nil, 'setup courant illisible : CSP a rendu une copie vide du setup en cours. Au stand, menu de setup ouvert, '
       .. 'cliquez de nouveau ; si le message revient, copiez le rapport J0 (onglet DIAGNOSTIC) et envoyez-le avec votre '
       .. 'version de CSP'

@@ -62,6 +62,7 @@ end
 local function ready(opts)
   local h = Fake.new({ car = require('fixtures/cars/lamborghini_huracan_gt3_evo2'), track = require('fixtures/tracks/monza'),
     loadNoApply = opts and opts.loadNoApply })
+  if opts and opts.prepare then opts.prepare(h) end
   local app = load(h)
   T.ok(untilDone(h, app, function(a) return a.discoveryState == 'done' end))
   app.settings.optBudgetEvalsQ = 100
@@ -395,10 +396,11 @@ tests['J20 setup de course chargé : stratégie d\'arrêt réglée (pressions, c
   T.eq(app.perf.errors, 0)
 end
 
--- Issue n° 3 (GitHub, 18/11/2026) : CSP rend une copie vide du setup en cours au clic, alors que la découverte l'avait lue en
--- entier. Crans et composé inchangés depuis la découverte : son texte est repris (copie de sauvegarde, chargement, copie du
--- J0) ; un cran changé : refus comme avant, rien n'est chargé.
-tests['J30 copie vide du setup au clic : texte de la découverte repris si la voiture n\'a pas changé, sinon refus'] = function()
+-- Issue n° 3 (GitHub, 18/11/2026, puis rapports du 01 et 03/12/2026) : CSP rend une copie vide du setup en cours au clic.
+-- 2.0.4 : le fichier est reconstruit depuis les crans relus à l'instant, sur la copie de la découverte (copie de
+-- sauvegarde exacte, même après un cran changé). Un cran sans nom de section connu : repli de la 2.0.3 (copie de la
+-- découverte si rien n'a changé, sinon refus, rien de chargé).
+tests['J30 copie vide du setup au clic : fichier reconstruit depuis les crans ; cran sans nom connu : repli 2.0.3'] = function()
   local function blankAtClick(h)
     local real = h.ac.stringifyCurrentSetup
     local state = { blank = true }
@@ -408,7 +410,20 @@ tests['J30 copie vide du setup au clic : texte de la découverte repris si la vo
     end
     return state, real
   end
-  -- setup de la voiture inchangé depuis la découverte
+  local function said(h, fragment)
+    local n = 0
+    for _, line in ipairs(h.cspLog) do
+      if line:find(fragment, 1, true) then n = n + 1 end
+    end
+    return n
+  end
+  local function backupText(h)
+    for path, text in pairs(h.written) do
+      if path:find(Config.exportBackupPrefix, 1, true) then return text end
+    end
+    return nil
+  end
+  -- setup de la voiture inchangé depuis la découverte : la copie de sauvegarde est la copie de CSP, à l'identique
   local h, app = ready()
   local state, real = blankAtClick(h)
   local original = real(true, false)
@@ -416,31 +431,46 @@ tests['J30 copie vide du setup au clic : texte de la découverte repris si la vo
   clickLoad(h)
   T.eq(#h.loadCalls, 1, 'chargé malgré la copie vide : ' .. tostring(app.ui.message))
   T.eq(backups(h), 1, 'copie de sauvegarde écrite')
-  for path, text in pairs(h.written) do
-    if path:find(Config.exportBackupPrefix, 1, true) then T.eq(text, original, 'copie = setup de la voiture') end
-  end
-  local said = 0
-  for _, line in ipairs(h.cspLog) do
-    if line:find('texte de la découverte repris', 1, true) then said = said + 1 end
-  end
-  T.eq(said, 1, 'repli dit une fois au journal')
+  T.eq(backupText(h), original, 'copie = setup de la voiture')
+  T.eq(said(h, 'fichier reconstruit depuis les'), 1, 'reconstruction dite une fois au journal')
   state.blank = false
   T.ok(untilDone(h, app, function(a) return a.loadCheck == nil end))
   T.ok(app.loadTest and app.loadTest.ok, tostring(app.loadTest and app.loadTest.reason))
   T.eq(app.perf.errors, 0)
-  -- un cran changé depuis la découverte : le texte de la découverte ne prouve plus rien, refus et rien de chargé
+  -- un cran changé depuis la découverte (menu de setup, non enregistré) : la copie de sauvegarde le contient
   h, app = ready()
-  state = blankAtClick(h)
+  state, real = blankAtClick(h)
   local touched = h.spinners[1]
   touched.value = touched.value + (touched.step or 1)
+  local now = real(true, false)
   clickLoad(h)
-  T.eq(#h.loadCalls, 0, 'rien chargé')
-  T.eq(backups(h), 0, 'aucune copie')
-  T.contains(app.ui.message, 'copie de sauvegarde du setup en cours impossible')
+  T.eq(#h.loadCalls, 1, 'chargé : ' .. tostring(app.ui.message))
+  T.eq(backupText(h), now, 'copie = setup de la voiture, cran changé compris')
   -- « Enregistrer une copie du setup actuel » (J0) : même lecteur
-  touched.value = touched.value - (touched.step or 1)
   app.handleIntents({ saveCopy = true })
   T.ok(app.writeTest and app.writeTest.ok, tostring(app.writeTest and app.writeTest.reason))
+  T.eq(app.perf.errors, 0)
+  -- un cran au nom inconnu (ni identifiant ni libellé des fichiers de langue d'AC) : pas de reconstruction ; repli 2.0.3
+  local function oddName(host)
+    for _, sp in ipairs(host.spinners) do
+      if sp.name == 'TOE_OUT_LF' then sp.name = 'Pince ment ?' end
+    end
+  end
+  h, app = ready({ prepare = oddName })
+  state = blankAtClick(h)
+  original = app.discovery.setup.text
+  clickLoad(h)
+  T.eq(#h.loadCalls, 1, 'inchangé : copie de la découverte reprise (' .. tostring(app.ui.message) .. ')')
+  T.eq(backupText(h), original)
+  T.eq(said(h, 'texte de la découverte repris'), 1, 'repli 2.0.3 dit au journal')
+  h, app = ready({ prepare = oddName })
+  state = blankAtClick(h)
+  touched = h.spinners[1]
+  touched.value = touched.value + (touched.step or 1)
+  clickLoad(h)
+  T.eq(#h.loadCalls, 0, 'cran changé, reconstruction impossible : rien chargé')
+  T.eq(backups(h), 0, 'aucune copie')
+  T.contains(app.ui.message, 'copie de sauvegarde du setup en cours impossible')
   T.eq(app.perf.errors, 0)
 end
 
