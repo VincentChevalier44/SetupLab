@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased — beta 2.0.4
+## 1.0.0-beta.2.0.4 — 2026-12-05 — beta 2.0.4: setup rebuilt when CSP's copy is empty, race weekend kept
+
+Why this update: on some CSP versions, CSP returns an empty copy of the current setup for the whole session, so loads, backup copies and saves were refused with "current setup unreadable" (GitHub issue #3). In a race weekend, moving from practice to qualifying also restarted SetupLab from zero. From 1.5.4, click **Update** in the SetupLab window.
 
 Current setup unreadable (issue #3, further reports):
 
@@ -14,13 +16,11 @@ Race weekend (practice, then qualifying, then race):
 - The race session still starts its own race refinement from the setup in the car, as before.
 - Your best lap of the session still starts again with each session, like AC's own timing.
 
-SetupLab and AILineStudio (AI line editor of the same suite):
+Suite:
 
-- SetupLab answers AILineStudio's "hello" on the suite channel (`VC_SUITE_SYNC_V1`), so AILineStudio shows it running.
-- When AILineStudio gives a changed AI line to the AI cars on the track being driven, SetupLab notes it once in its log. SetupLab keeps measuring the track's own AI line, so its computations do not change and nothing is shown on screen.
-- Without AILineStudio, or with a CSP lacking shared events, nothing changes.
+- Groundwork for an upcoming app of the same suite: SetupLab answers its hello on the suite channel. Nothing changes on screen.
 
-Offline test bench: 516 tests (6 new).
+Offline test bench: 516 tests (6 new). Not yet tried in game.
 
 ## 1.0.0-beta.2.0.3 — 2026-11-30 — beta 2.0.3: your reference saved again from AC's menu
 
