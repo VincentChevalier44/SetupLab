@@ -34,6 +34,8 @@ def lint_self_tests():
         ('src/caps.lua', 'local c = os.preciseClock\nreturn c\n', 'forbidden global: os'),
         # os.date : permis dans la colle seulement (accord de Vincent du 03/11/2026)
         ('src/caps.lua', 'local d = os.date\nreturn d\n', 'forbidden global: os'),
+        # os.openURL : permis dans la colle seulement (accord de Vincent du 06/12/2026, section « WHK Racing »)
+        ('src/dash.lua', 'local u = os.openURL\nreturn u\n', 'forbidden global: os'),
         ('SetupLab.lua', 'local e = os.execute\nreturn e\n', 'forbidden global: os'),
         ('SetupLab.lua', 'local t = os.time()\nreturn t\n', 'forbidden global: os'),
         ('src/caps.lua', 'local f = loadstring("x")\nreturn f\n', 'forbidden global: loadstring'),

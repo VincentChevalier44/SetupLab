@@ -2846,6 +2846,95 @@ local HELP_MORE = {
     .. 'fichiers ne sont jamais touchés.' },
 }
 
+-- Section « WHK Racing » (2.0.5, demande de Vincent du 06/12/2026) : contenu commun aux applications WHK Racing, dans
+-- les couleurs et les formes du thème de SetupLab ; en bas de l'onglet AIDE seulement, jamais en piste ni dans l'overlay,
+-- rien qui s'ouvre seul. Liens par l'intention openURL (navigateur ouvert par SetupLab.lua, voiture arrêtée).
+local WHK_TEXT = 'Toutes les applications WHK Racing sont gratuites et le resteront. Aidez-nous à continuer de les '
+  .. 'développer, de les améliorer et d\'accompagner vos courses.'
+
+-- cœur dessiné (les polices de l'app n'ont pas ♥) : deux disques et une pointe ; (cx, cy) : milieu, r : demi-largeur
+local function heart(cx, cy, r, color)
+  dot(cx - r * 0.5, cy - r * 0.3, r * 0.56, color)
+  dot(cx + r * 0.5, cy - r * 0.3, r * 0.56, color)
+  X.S.quad(X.ox + cx - r * 1.04, X.oy + cy - r * 0.15, X.ox + cx + r * 1.04, X.oy + cy - r * 0.15, X.ox + cx, X.oy + cy + r,
+    X.ox + cx, X.oy + cy + r, color)
+end
+
+-- petit drapeau au trait : mât, puis toile
+local function flag(x, y, color)
+  line(x, y, x, y + 14, color, 1.6)
+  X.S.quad(X.ox + x + 1, X.oy + y, X.ox + x + 11, X.oy + y + 2, X.ox + x + 11, X.oy + y + 8, X.ox + x + 1, X.oy + y + 6, color)
+end
+
+local WHK_TILE_H = 38
+
+-- renvoie la hauteur du panneau
+local function whkPanel(x, y, w)
+  local c = X.c
+  local pw = w - 28
+  local intro = L.t(WHK_TEXT)
+  local th = textBox('text', 13, intro, 0, 0, pw, c.soft, true)
+  local apps = Config.whk.apps
+  local cols = (w >= K.uiDashWide) and #apps or 1
+  local tilesH = math.ceil(#apps / cols) * (WHK_TILE_H + 6) - 6
+  local h = 139 + th + 14 + 36 + 8 + 32 + 14 + 16 + 10 + tilesH + 14
+  panel(x, y, x + w, y + h)
+  -- logo, titre en couleur d'accent, devise
+  Util.call(X.ui.drawImage, 'whk_racing.png', vec(1, X.ox + x + 14, X.oy + y + 14), vec(2, X.ox + x + 14 + 72, X.oy + y + 14 + 72))
+  local tx = x + 14 + 72 + 14
+  text('display', 28, 'WHK RACING', tx, y + 24, c.blue)
+  -- devise sur deux lignes au plus (fenêtre étroite), sous le titre, au-dessus du filet
+  textBox('text', 13, L.t('Conçu par un pilote virtuel, pour les pilotes virtuels.'), tx, y + 60, x + w - 14 - tx, c.soft)
+  rect(x + 14, y + 100, x + w - 14, y + 101, c.line)
+  text('section', 15, L.t('Nos applications gratuites vous plaisent ?'), x + 14, y + 115, c.light)
+  textBox('text', 13, intro, x + 14, y + 139, pw, c.soft)
+  local cy = y + 139 + th + 14
+  -- bouton principal plein, cœur devant le libellé (même taille de texte que button())
+  local label = up(L.t('Soutenir WHK Racing sur Patreon'))
+  local pad = '     '
+  local size = 14
+  if measure('button', size, pad .. label) > pw - 24 then size = 12 end
+  local shown = fitted('button', size, pad .. label, pw - 24)
+  if button('Soutenir WHK Racing sur Patreon###whk_patreon', x + 14, cy, pw, 36, 'primary', size, nil, shown) then
+    X.intents.openURL = Config.whk.patreon
+  end
+  tip('Ouvre la page Patreon de WHK Racing dans votre navigateur.')
+  local fw = measure('button', size, shown)
+  local spaceW = fw - measure('button', size, (shown:gsub('^ +', '')))
+  heart(x + 14 + (pw - fw) / 2 + spaceW / 2 - 1, cy + 17, 5.5, c.dark)
+  cy = cy + 36 + 8
+  -- bouton secondaire au contour, même adresse
+  if button('Rejoindre gratuitement · Suivre le développement###whk_join', x + 14, cy, pw, 32, 'outline', 13) then
+    X.intents.openURL = Config.whk.patreon
+  end
+  tip('Ouvre la page Patreon de WHK Racing dans votre navigateur.')
+  cy = cy + 32 + 14
+  local disc = L.t('Découvrez nos autres applications')
+  local dw = measure('text', 12, disc)
+  text('text', 12, disc, x + (w - dw) / 2, cy, c.grey)
+  cy = cy + 16 + 10
+  -- tuiles : drapeau et nom ; celle de SetupLab sans lien, marquée « cette app »
+  local tw = (pw - 8 * (cols - 1)) / cols
+  for i, a in ipairs(apps) do
+    local col, row = (i - 1) % cols, math.floor((i - 1) / cols)
+    local bx, by = x + 14 + col * (tw + 8), cy + row * (WHK_TILE_H + 6)
+    local hot = false
+    if a.url and not a.current then
+      X.ui.setCursor(vec(1, X.ox + bx, X.oy + by))
+      if X.ui.invisibleButton('###whk_app_' .. a.name, vec(3, tw, WHK_TILE_H)) then X.intents.openURL = a.url end
+      hot = hovered()
+      tip('Ouvre sa page Overtake dans votre navigateur.')
+    end
+    slanted(bx, by, bx + tw, by + WHK_TILE_H, 9, hot and c.controlHover or c.control)
+    flag(bx + 20, by + 12, c.blue)
+    local mark = a.current and up(L.t('cette app')) or nil
+    local mw = mark and (measure('label', 11, mark) + 12) or 0
+    text('section', 15, fitted('section', 15, a.name, tw - 40 - 18 - mw), bx + 40, by + 10, c.light)
+    if mark then text('label', 11, mark, bx + tw - 18 - measure('label', 11, mark), by + 14, c.grey) end
+  end
+  return h
+end
+
 local function helpPage(x, y, w)
   local c = X.c
   local wide = w >= K.uiDashWide
@@ -2912,7 +3001,9 @@ local function helpPage(x, y, w)
   text('mono', 11, fitted('mono', 11, 'apps/lua/SetupLab/docs/notice.fr.html · notice.html', w - 32), x + 16, cy + 30, c.soft)
   local ls = up(L.t('Problèmes et idées')) .. ' · github.com/VincentChevalier44/SetupLab/issues'
   text('section', 11.5, fitted('section', 11.5, ls, w - 32), x + 16, cy + 50, c.blueSoft)
-  return cy + nh + 8 - y
+  cy = cy + nh + 8
+  cy = cy + whkPanel(x, cy, w) + 8
+  return cy - y
 end
 
 -- ---------------------------------------------------------------------------

@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.0.0-beta.2.0.5 — 2026-12-06 — beta 2.0.5: WHK Racing section in the HELP tab
+
+Why this update: SetupLab is one of the free WHK Racing apps for Assetto Corsa. The HELP tab now ends with a short WHK Racing section, the same in each of these apps, to support their development and find the other apps. From 1.5.4, click **Update** in the SetupLab window.
+
+- At the bottom of the HELP tab: the WHK Racing logo, a short note, **Support WHK Racing on Patreon** and **Join for free · Follow development** (both open the WHK Racing Patreon page), then tiles for AdvancedIA, SetupLab and SpotterEngineer: AdvancedIA and SpotterEngineer open their Overtake page, SetupLab is marked "this app".
+- Nothing opens by itself, and nothing appears while driving or in the overlay. A link opens your browser only on a click, car stopped, and only for these addresses. If the browser cannot be opened, the link is copied instead.
+- SetupLab is free and will stay free.
+
+Offline test bench: 522 tests (6 new). Not yet tried in game.
+
 ## 1.0.0-beta.2.0.4 — 2026-12-05 — beta 2.0.4: setup rebuilt when CSP's copy is empty, race weekend kept
 
 Why this update: on some CSP versions, CSP returns an empty copy of the current setup for the whole session, so loads, backup copies and saves were refused with "current setup unreadable" (GitHub issue #3). In a race weekend, moving from practice to qualifying also restarted SetupLab from zero. From 1.5.4, click **Update** in the SetupLab window.

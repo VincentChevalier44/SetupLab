@@ -43,6 +43,11 @@ local host = {
   preciseClock = okClock and preciseClock or nil,
   osDate = okDate and type(osDate) == 'function' and osDate or nil,
   web = okWeb and type(webLib) == 'table' and webLib or nil,
+  -- navigateur : seulement les liens de la section « WHK Racing » de l'onglet AIDE (Config.whkUrlAllowed), sur un clic
+  openURL = (function()
+    local okU, f = pcall(function() return os.openURL end)
+    return okU and type(f) == 'function' and f or nil
+  end)(),
 }
 -- Polices de la refonte Racing 26 (fonts/, licence OFL), livrées avec l'app : absentes, le thème garde Segoe UI
 do
@@ -5247,6 +5252,22 @@ local function handleIntents(intents)
   if intents.updateCopyLink and app.updater.info then
     local okC = Util.call(Util.get(host.ac, 'setClipboardText'), app.updater.info.page)
     app.ui.message = okC and 'Lien de la page de la mise à jour copié.' or 'Copie du lien impossible.'
+  end
+  -- section « WHK Racing » (2.0.5) : navigateur ouvert sur un clic, voiture arrêtée, adresses de Config.whk seulement ;
+  -- sans os.openURL, le lien est copié
+  if intents.openURL then
+    local url = intents.openURL
+    if not Config.whkUrlAllowed(url) then
+      log('WARN', 'ui', 'Lien refusé : ' .. tostring(url))
+    elseif not carStopped() then
+      app.ui.message = 'Liens : voiture arrêtée seulement.'
+    elseif Util.call(host.openURL, url) then
+      app.ui.message = 'Lien ouvert dans votre navigateur.'
+    else
+      local okC = Util.call(Util.get(host.ac, 'setClipboardText'), url)
+      app.ui.message = okC and 'Ouverture du navigateur impossible : lien copié, à coller dans votre navigateur.'
+        or 'Ouverture du navigateur impossible.'
+    end
   end
   if intents.pinsClear then
     app.pins[intents.pinsClear] = {}

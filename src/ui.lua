@@ -2740,12 +2740,33 @@ local HELP = {
       .. 'anglais. Problèmes et idées : https://github.com/VincentChevalier44/SetupLab/issues',
   } },
 }
-local function helpSection(host, palette)
+local function helpSection(host, palette, intents)
   for i, block in ipairs(HELP) do
     section(host, block[1], 'help_' .. i, i <= 2, function()
       for _, text in ipairs(block[2]) do wrapped(host, text, palette.text) end
     end)
   end
+  -- section « WHK Racing » (2.0.5), même contenu que la page du thème (src/dash.lua)
+  section(host, 'WHK RACING', 'help_whk', false, function()
+    wrapped(host, 'Conçu par un pilote virtuel, pour les pilotes virtuels.', palette.muted)
+    wrapped(host, 'Nos applications gratuites vous plaisent ?', palette.text)
+    wrapped(host, 'Toutes les applications WHK Racing sont gratuites et le resteront. Aidez-nous à continuer de les '
+      .. 'développer, de les améliorer et d\'accompagner vos courses.', palette.text)
+    if host.ui.button('Soutenir WHK Racing sur Patreon###whk_patreon') then intents.openURL = Config.whk.patreon end
+    if host.ui.button('Rejoindre gratuitement · Suivre le développement###whk_join') then
+      intents.openURL = Config.whk.patreon
+    end
+    small(host, 'Découvrez nos autres applications', palette.muted)
+    for _, a in ipairs(Config.whk.apps) do
+      if a.current then
+        small(host, a.name .. ' (cette app)', palette.muted)
+      elseif a.url then
+        if host.ui.button(a.name .. '###whk_app_' .. a.name) then intents.openURL = a.url end
+      else
+        small(host, a.name, palette.muted)
+      end
+    end
+  end)
 end
 
 -- Barre de message (Racing 26) : fond cyan sombre, filet cyan de 3 px à gauche, à la hauteur de l'image précédente ;
@@ -2831,7 +2852,7 @@ function M.main(host, app, intents)
       settingsSection(host, app, palette)
     end },
     { 'DIAGNOSTIC###Capacités', function() M.capsSection(host, app, intents, palette) end },
-    { 'AIDE###Aide', function() helpSection(host, palette) end },
+    { 'AIDE###Aide', function() helpSection(host, palette, intents) end },
   }
   local ok, err = pcall(function()
     -- thème Racing 26 : pages de la maquette (src/dash.lua) ; contenu ImGui pour les onglets pas encore refaits

@@ -8,10 +8,32 @@ local M = {}
 M.appName = 'SetupLab'
 -- Première bêta publique (décision de Vincent du 22/10/2026 : « on la présentera comme la version bêta numéro
 -- un, v1.0 ») ; les versions 1.0.0 à 1.7.0 d'avant étaient internes (CHANGELOG.md).
-M.version = '1.0.0-beta.2.0.4'
+M.version = '1.0.0-beta.2.0.5'
 M.milestone = 'J0 à J8 (qualification, course, mesure, DRS, ERS, interface, persistance), chargement dans la voiture, affinage, pluie, '
   .. 'activation, mémoire du circuit, validation avant enregistrement, vos temps réels, vos retouches gardées'
 M.schemaVersion = 1   -- version du format de stockage (§13) ; une version plus récente est ignorée
+
+-- Section « WHK Racing » de l'onglet AIDE (demande de Vincent du 06/12/2026, contenu commun aux applications WHK Racing) :
+-- soutien Patreon et pages Overtake des autres applications. Seules ces adresses s'ouvrent dans le navigateur
+-- (intention openURL). Trois tuiles, sans SuperHUD (décision de Vincent du 06/12 : jamais nommé dans les textes publics).
+-- url = nil : l'application courante (tuile sans lien) ou une page pas encore connue.
+M.whk = {
+  patreon = 'https://www.patreon.com/cw/WHKRacing',
+  apps = {
+    { name = 'AdvancedIA', url = 'https://www.overtake.gg/downloads/88581/' },
+    { name = 'SetupLab', url = 'https://www.overtake.gg/downloads/87820/', current = true },
+    { name = 'SpotterEngineer', url = 'https://www.overtake.gg/downloads/88783/' },
+  },
+}
+-- adresse que SetupLab accepte d'ouvrir (celles de M.whk, rien d'autre)
+function M.whkUrlAllowed(url)
+  if type(url) ~= 'string' then return false end
+  if url == M.whk.patreon then return true end
+  for _, a in ipairs(M.whk.apps) do
+    if a.url == url and not a.current then return true end
+  end
+  return false
+end
 
 -- Réglages modifiables dans l'interface (§11), seuls conservés d'une séance à l'autre (§13) : les autres
 -- (app active, tranche de calcul, garde de frame…) gardent leur valeur par défaut, un stockage ne peut

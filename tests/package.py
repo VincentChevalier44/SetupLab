@@ -17,10 +17,12 @@ APP = Path(__file__).resolve().parent.parent
 DIST = APP / 'dist'
 
 # Liste blanche : fichiers et dossiers distribués (tout le reste est exclu).
-FILES = ['SetupLab.lua', 'manifest.ini', 'icon.png', 'README.md', 'CHANGELOG.md', 'LICENSE']
+FILES = ['SetupLab.lua', 'manifest.ini', 'icon.png', 'whk_racing.png', 'README.md', 'CHANGELOG.md', 'LICENSE']
 DIRS = {'src': ('.lua',), 'docs': ('.md', '.html'), 'fonts': ('.ttf', '.txt')}
 # os.preciseClock (horloge officielle de CSP) : seule exception, accord de Vincent du 29/10/2026 ; os.date (heure locale,
-# accord du 03/11/2026) n'est jamais appelée directement : la colle la lit et la passe (aucun « os.date( » distribué)
+# accord du 03/11/2026) n'est jamais appelée directement : la colle la lit et la passe (aucun « os.date( » distribué) ;
+# os.openURL (section « WHK Racing », demande de Vincent du 06/12/2026) de même : lue par la colle dans host.openURL,
+# appelée seulement sur un clic, voiture arrêtée, pour les adresses de Config.whk (Config.whkUrlAllowed)
 FORBIDDEN = re.compile(r'\b(os\.(?!preciseClock\b)\w+|loadstring|dofile)\s*\(')
 # réseau : mise à jour en jeu seulement (demande de Vincent du 02/11/2026), lecture et téléchargement depuis
 # src/updater.lua ; aucun envoi (post, request, socket)

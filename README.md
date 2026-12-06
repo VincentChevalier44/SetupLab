@@ -2,7 +2,7 @@
 
 # SetupLab — setup generator for Assetto Corsa
 
-**Version 1.0 — beta 2.0.4** (`1.0.0-beta.2.0.4`) · Lua app for Custom Shaders Patch (free version 0.2.11 or newer) · MIT licence
+**Version 1.0 — beta 2.0.5** (`1.0.0-beta.2.0.5`) · Lua app for Custom Shaders Patch (free version 0.2.11 or newer) · MIT licence
 
 SetupLab computes, for every car and track, a **qualifying** setup (practice, track day, hotlap, time attack, qualifying) and a **race** setup (full stint). It explains every setting, fits its model to your own laps, and refines the setup while you drive: it proposes a version, you try it in the pits in one click, keep or refuse each of its settings, and validate it.
 
@@ -80,7 +80,7 @@ Every button, tab and setting is described in the [interactive user guide](https
 
 ## Beta status and known limitations
 
-This beta is built and checked on an **offline test bench** (516 tests: models, optimiser, interface, translation, loading, persistence, fuzzing). It has been tried in game, but many cars and tracks have not been seen in game yet. To be confirmed in game:
+This beta is built and checked on an **offline test bench** (522 tests: models, optimiser, interface, translation, loading, persistence, fuzzing). It has been tried in game, but many cars and tracks have not been seen in game yet. To be confirmed in game:
 
 - how closely the simulated lap matches AC (target: lap time within 2 %); until calibration reaches its thresholds, gains are indicative and the app says so;
 - the rain model, which relies on assumptions: your wet laps calibrate it;
@@ -89,6 +89,7 @@ This beta is built and checked on an **offline test bench** (516 tests: models, 
 - the 1.5.11 model changes (camber, braking with ABS, rotating inertia instead of a fixed drivetrain loss, rolling resistance following the tyre load, packer range, hybrids past the combustion top speed), checked on the bench only; the 1.5.11 CSP 0.2.11 car-data fix (issue #2), checked on the bench, which reproduces the report;
 - the 2.0.0 link with AdvancedIA and SpotterEngineer (optional companion apps by the same author): laps under safety car, VSC, red flag, yellow or with a penalty counted in AC's times only, race rules, the key read by SpotterEngineer; checked on the bench only;
 - the 2.0.4 changes: the setup file rebuilt from the car's settings when CSP's copy is empty (issue #3), and the practice-to-qualifying carry-over in a race weekend; checked on the bench only;
+- the 2.0.5 WHK Racing section at the bottom of the HELP tab (links open your browser on a click, car stopped), checked on the bench only;
 - the 1.5.5 race laps entry during the race refinement, the folding setup settings table and the overlay hidden in replays, checked on the bench only. The page layouts, the overlay bar, the local time in file names, the in-game update (from 1.5.3 to 1.5.4 and from 1.5.5 to 1.5.6), the online mode and the race refinement during a race have been tried in game;
 - with cars whose data is packed (`data.acd`): gear ratio files are read through CSP (see the J0 report, DIAGNOSTICS tab); with layout tracks: the layout's own `data` folder (surfaces, DRS zones).
 

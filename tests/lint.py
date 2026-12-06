@@ -202,10 +202,11 @@ class Checker:
             return
         if kind == 'Index':
             # exceptions à l'interdiction d'os, lues dans la colle seulement : os.preciseClock (accord de Vincent du
-            # 29/10/2026) et os.date (heure locale des noms de fichiers, accord du 03/11/2026)
+            # 29/10/2026), os.date (heure locale des noms de fichiers, accord du 03/11/2026) et os.openURL (liens de la
+            # section « WHK Racing », accord du 06/12/2026 : sur un clic, voiture arrêtée, adresses de Config.whk seulement)
             if (self.role == 'glue' and type(node.value).__name__ == 'Name' and node.value.id == 'os'
                     and not str(node.notation).endswith('SQUARE') and type(node.idx).__name__ == 'Name'
-                    and node.idx.id in ('preciseClock', 'date') and not write):
+                    and node.idx.id in ('preciseClock', 'date', 'openURL') and not write):
                 return
             self.visit(node.value)
             if str(node.notation).endswith('SQUARE'):
