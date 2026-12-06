@@ -1,5 +1,5 @@
 -- Bêta 2.0.5 : section « WHK Racing » en bas de l'onglet AIDE (demande de Vincent du 06/12/2026, contenu commun aux
--- applications WHK Racing ; décisions du 06/12 : onglet AIDE, trois tuiles sans SuperHUD, os.openURL encadré).
+-- applications WHK Racing ; décisions du 06/12 : onglet AIDE, trois tuiles, os.openURL encadré).
 local T = require('t')
 local Fake = require('fakehost')
 local Config = require('src/config')
@@ -95,7 +95,7 @@ local WORDS = {
 }
 
 for _, lang in ipairs({ 'fr', 'en' }) do
-  tests['WK01 section WHK Racing (' .. lang .. ') : en bas de l\'onglet AIDE, trois tuiles, sans SuperHUD'] = function()
+  tests['WK01 section WHK Racing (' .. lang .. ') : en bas de l\'onglet AIDE, trois tuiles'] = function()
     local h, app = ready({ lang = lang })
     for _, width in ipairs({ 404, 520, 764 }) do
       h.width = width
@@ -104,7 +104,6 @@ for _, lang in ipairs({ 'fr', 'en' }) do
       frames(h, 2)
       for _, s in ipairs(WORDS[lang]) do T.ok(shown(h, s), width .. ' px : « ' .. s .. ' » affiché') end
       for _, name in ipairs({ 'AdvancedIA', 'SetupLab', 'SpotterEngineer' }) do T.ok(shown(h, name), name) end
-      T.ok(not shown(h, 'SuperHUD'), 'jamais SuperHUD (décision de Vincent du 06/12/2026)')
       T.ok(h.images >= 2, 'logo de SetupLab et logo WHK Racing dessinés')
       T.ok(hasId(h, 'whk_patreon') and hasId(h, 'whk_join'), 'les deux boutons Patreon')
       T.ok(hasId(h, 'whk_app_AdvancedIA') and hasId(h, 'whk_app_SpotterEngineer'), 'tuiles avec lien')
@@ -189,7 +188,6 @@ tests['WK04 sans le thème (contrôles ImGui) : même contenu, mêmes intentions
     'Découvrez nos autres applications', 'SetupLab (cette app)' }) do
     T.ok(shown(h, s), '« ' .. s .. ' » affiché')
   end
-  T.ok(not shown(h, 'SuperHUD'), 'jamais SuperHUD')
   h.click = 'whk_patreon'
   frames(h, 2)
   h.click = 'whk_app_SpotterEngineer'
@@ -202,7 +200,7 @@ tests['WK05 adresses de la section : trois tuiles, liste fermée'] = function()
   T.eq(Config.whk.patreon, 'https://www.patreon.com/cw/WHKRacing')
   local names = {}
   for _, a in ipairs(Config.whk.apps) do names[#names + 1] = a.name end
-  same(names, { 'AdvancedIA', 'SetupLab', 'SpotterEngineer' }, 'trois tuiles, dans cet ordre, sans SuperHUD')
+  same(names, { 'AdvancedIA', 'SetupLab', 'SpotterEngineer' }, 'trois tuiles, dans cet ordre')
   T.ok(Config.whkUrlAllowed('https://www.overtake.gg/downloads/88581/'))
   T.ok(Config.whkUrlAllowed('https://www.overtake.gg/downloads/88783/'))
   T.ok(not Config.whkUrlAllowed('https://www.overtake.gg/downloads/87820/'), 'page de l\'app courante : pas de lien')

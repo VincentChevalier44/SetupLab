@@ -15,7 +15,7 @@ M.schemaVersion = 1   -- version du format de stockage (§13) ; une version plus
 
 -- Section « WHK Racing » de l'onglet AIDE (demande de Vincent du 06/12/2026, contenu commun aux applications WHK Racing) :
 -- soutien Patreon et pages Overtake des autres applications. Seules ces adresses s'ouvrent dans le navigateur
--- (intention openURL). Trois tuiles, sans SuperHUD (décision de Vincent du 06/12 : jamais nommé dans les textes publics).
+-- (intention openURL). Trois tuiles (décision de Vincent du 06/12/2026).
 -- url = nil : l'application courante (tuile sans lien) ou une page pas encore connue.
 M.whk = {
   patreon = 'https://www.patreon.com/cw/WHKRacing',
