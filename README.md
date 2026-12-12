@@ -12,7 +12,7 @@ The app is in **English by default**, with a full **French** translation (one cl
 
 ❤️ **Support the project: [Patreon WHK Racing](https://www.patreon.com/cw/WHKRacing)**. SetupLab is free and will stay free for everyone. I build it in my spare time; if you enjoy it and want to give a little help, you can support it from 1 € a month (cancel at any time).
 
-<p align="center"><a href="https://www.patreon.com/cw/WHKRacing"><img src="https://raw.githubusercontent.com/VincentChevalier44/SetupLab/main/assets/WHK-Patreon-05-Noel-FR-Petit.png" alt="Patreon WHK Racing" width="100%"></a></p>
+<p align="center"><a href="https://www.patreon.com/cw/WHKRacing"><img src="https://raw.githubusercontent.com/VincentChevalier44/SetupLab/main/assets/WHK-Patreon-05-Noel-FR-Petit.png" alt="Patreon WHK Racing" width="auto"></a></p>
 
 ---
 
