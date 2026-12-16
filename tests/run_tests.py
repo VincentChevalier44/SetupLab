@@ -119,6 +119,18 @@ def runtime():
         print(f'NOTE {key} : {text}', flush=True)
     py = lua.table_from({'appDir': APP.as_posix(), 'clock': time.perf_counter, 'note': note})
     py['epochCases'] = lua.table_from(epoch_cases(), recursive=True)
+    # mesure du texte avec les vraies polices de l'app (test verrouillé du responsive, 16/12/2026) : chargée au besoin
+    cache = {}
+
+    def measure(spec, size, text, wrap):
+        key = (spec, size, text, wrap)
+        hit = cache.get(key)
+        if hit is None:
+            import fontmetrics
+            hit = fontmetrics.measure(spec, size, text, wrap)
+            cache[key] = hit
+        return hit
+    py['measure'] = measure
     g.PY = py
     lua.execute(
         "local allowed = {}\n"

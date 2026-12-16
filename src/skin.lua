@@ -10,6 +10,10 @@ local Caps = require('src/caps')
 
 local M = {}
 
+-- texte net (16/12/2026) : taille de police et position du texte au pixel entier
+local function px(v) return math.floor(v + 0.5) end
+M.px = px
+
 local function hex(h, a)
   local r, g, b = h:match('^#(%x%x)(%x%x)(%x%x)$')
   return { tonumber(r, 16) / 255, tonumber(g, 16) / 255, tonumber(b, 16) / 255, a or 1 }
@@ -152,7 +156,7 @@ function M.new(real, rgbm, vec2, translate, fontDir)
   -- Texte (avance le curseur comme ui.text) : couleur donnée, sinon texte clair ; wrap : retour à la ligne.
   function S.textAs(text, color, wrap, size, bold, role)
     local s, b, r = current()
-    size, bold = size or s, (bold == nil) and b or bold
+    size, bold = px(size or s), (bold == nil) and b or bold
     role = role or r or (bold and 'bold' or 'text')
     roleCall(role, wrap and real.dwriteTextWrapped or real.dwriteText, translate(tostring(text)), size, color or c.light)
   end
@@ -162,7 +166,8 @@ function M.new(real, rgbm, vec2, translate, fontDir)
   S.call = roleCall
   function S.drawText(text, pos, color)
     local size, bold, role = current()
-    roleCall(role or (bold and 'bold' or 'text'), real.dwriteDrawText, translate(tostring(text)), size, pos, color or c.light)
+    pa.x, pa.y = px(pos.x), px(pos.y)
+    roleCall(role or (bold and 'bold' or 'text'), real.dwriteDrawText, translate(tostring(text)), size, pa, color or c.light)
   end
   function S.measureText(text)
     local size, bold, role = current()
@@ -232,7 +237,7 @@ function M.new(real, rgbm, vec2, translate, fontDir)
     local room = math.max(10, (b.x - a.x) - 24)
     local text, tm = visible, m
     if m.x > room then text, tm = fit(visible, fs, room) end
-    pa.x, pa.y = a.x + math.max(12, ((b.x - a.x) - tm.x) / 2), a.y + ((b.y - a.y) - tm.y) / 2
+    pa.x, pa.y = px(a.x + math.max(12, ((b.x - a.x) - tm.x) / 2)), px(a.y + ((b.y - a.y) - tm.y) / 2)
     real.dwriteDrawText(text, fs, pa, fg)
     return clicked
   end
@@ -255,7 +260,7 @@ function M.new(real, rgbm, vec2, translate, fontDir)
       pb.x, pb.y = a.x + w, a.y + h
       real.drawRectFilled(a, pb, c.rowHover, 2)
     end
-    pa.x, pa.y = a.x + 6, a.y + (h - m.y) / 2
+    pa.x, pa.y = px(a.x + 6), px(a.y + (h - m.y) / 2)
     real.dwriteDrawText(visible, fs, pa, value and c.light or c.grey)
     local x, y = a.x + w - 39, a.y + (h - 15) / 2
     pa.x, pa.y = x, y
