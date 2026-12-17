@@ -616,6 +616,8 @@ function F.new(opts)
     end,
     accessAppWindow = function(name) return name == 'SetupLab/overlay' and win or nil end,
     getPatchVersion = function() return '0.3.0-preview675' end,
+    -- interface d'AC : taille de l'écran dans l'espace de l'interface (positions des fenêtres d'app)
+    getUI = function() return { windowSize = { x = opts.screenW or 1920, y = opts.screenH or 1080 }, uiScale = 1 } end,
     getPatchVersionCode = function() return 4210 end,
     log = function(...)
       local parts = {}

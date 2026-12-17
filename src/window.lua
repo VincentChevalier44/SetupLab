@@ -90,10 +90,19 @@ function M.placeOnce(host, state, fresh)
   local a = state.accessor
   if a == nil then return false end
   if not fresh then return true end
-  local okSim, sim = pcall(function() return host.ac.getSim() end)
-  local okW, sw = pcall(function() return tonumber(sim.windowWidth) end)
-  local okH, sh = pcall(function() return tonumber(sim.windowHeight) end)
-  if not (okSim and okW and okH and Util.isFinite(sw) and Util.isFinite(sh) and sh > 0) then return true end
+  -- taille de l'écran dans l'espace de l'interface (celui des positions de fenêtres, échelle d'interface comprise) ;
+  -- à défaut, la fenêtre d'AC en pixels
+  local okU, sw, sh = pcall(function()
+    local s = host.ac.getUI().windowSize
+    return tonumber(s.x), tonumber(s.y)
+  end)
+  if not (okU and Util.isFinite(sw) and Util.isFinite(sh) and sh > 0) then
+    okU, sw, sh = pcall(function()
+      local sim = host.ac.getSim()
+      return tonumber(sim.windowWidth), tonumber(sim.windowHeight)
+    end)
+  end
+  if not (okU and Util.isFinite(sw) and Util.isFinite(sh) and sh > 0) then return true end
   if sw <= 2.5 * sh then return true end
   local okP, pos = call(a, 'position')
   local okS, size = call(a, 'size')

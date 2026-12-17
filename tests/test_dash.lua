@@ -513,6 +513,11 @@ tests['DS12 LOCK_OVERLAY_PLACEMENT_SETUPLAB : triple écran, centré une fois en
   overlayFrame(h)
   T.eq(h.appWindow.x, 2500, 'déjà au centre : pas touchée')
   T.eq(h.appWindow.moves, 0)
+  -- sans ac.getUI (ancienne CSP) : la taille de la fenêtre d'AC sert de repli
+  h, app = bootWith(5760, {})
+  h.ac.getUI = nil
+  overlayFrame(h)
+  T.eq(h.appWindow.x, 1920 + (1920 - 420) / 2, 'repli : tiers central')
   -- nouvelle installation, écran simple (et ultra-large 21:9, 2,37 fois la hauteur) : rien ne bouge
   for _, sw in ipairs({ 1920, 2560 }) do
     h, app = bootWith(sw, {})
