@@ -583,6 +583,7 @@ function F.new(opts)
     rainIntensity = 0, rainWetness = 0, rainWater = 0, windSpeedKmh = 5, windDirectionDeg = 90, weatherType = 15,
     isWeatherFXActive = true, fixedSetup = false, isTimedRace = false, isSessionStarted = true,
     tyreConsumptionRate = 1, fuelConsumptionRate = 1, mechanicalDamageRate = 1,
+    windowWidth = opts.screenW or 1920, windowHeight = opts.screenH or 1080,
   }, 'ac.StateSim')
   h.session = strict({ type = 2, laps = 0, durationMinutes = 15, isTimedRace = true, hasAdditionalLap = false },
     'ac.StateSession')
@@ -615,6 +616,8 @@ function F.new(opts)
     end,
     accessAppWindow = function(name) return name == 'SetupLab/overlay' and win or nil end,
     getPatchVersion = function() return '0.3.0-preview675' end,
+    -- interface d'AC : taille de l'écran dans l'espace de l'interface (positions des fenêtres d'app)
+    getUI = function() return { windowSize = { x = opts.screenW or 1920, y = opts.screenH or 1080 }, uiScale = 1 } end,
     getPatchVersionCode = function() return 4210 end,
     log = function(...)
       local parts = {}

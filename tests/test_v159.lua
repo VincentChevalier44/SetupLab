@@ -260,7 +260,12 @@ tests['TA01 vos temps : meilleur tour d\'AC affiché, tour propre à côté ; m�
   app.memory['essai|sec'] = { group = 'essai', bucket = 'sec', file = 'SetupLab_Qualif_v3.ini', hash = 1, version = 3,
     gain = 0.74, time = 83.999, family = fam, locked = false }
   h.tab = 'Mémoire'
+  -- fenêtre large : depuis la v5 (17/12/2026), une fenêtre étroite garde la mise en page complète en réduisant tout, et
+  -- l'étiquette serait abrégée par « … » dans une carte étroite
+  local savedW = h.width
+  h.width = 1400
   frames(h, 1)
+  h.width = savedW
   T.ok(shown(h, 'TEMPS SIMULÉ · AUCUN TOUR MESURÉ') or shown(h, 'temps simulé · aucun tour mesuré'), 'temps simulé dit comme tel')
   app.memoryLap(busy)
   T.near(app.memory['essai|sec'].best, 86.374, 1e-9, 'meilleur tour d\'AC gardé')

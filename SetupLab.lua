@@ -135,6 +135,8 @@ do
     end
     app.settings = Config.validate(app.settings)
   end
+  -- nouvelle installation : stockage ouvert, aucune donnée relue (premier placement de l'overlay, 17/12/2026)
+  app.storeFresh = app.store.status == 'ouvert' and (app.store.loaded or 0) == 0
 end
 
 -- Horodatage (s) des entrées stockées : temps système du contexte.
@@ -5444,6 +5446,7 @@ function script.SETUPLAB__OVERLAY(_)
   -- barre de l'overlay (03/11/2026) : cadenas et réduit, deux préférences d'affichage (même en veille)
   local pref = intents.overlayPref
   if pref and (pref.key == 'overlayLocked' or pref.key == 'overlayMini') then applySetting(pref.key, pref.value == true) end
+  if intents.overlayPlaced then applySetting('overlayPlaced', true) end
 end
 
 function script.SETUPLAB__DEBUG(_)

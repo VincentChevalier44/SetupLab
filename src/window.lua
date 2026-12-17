@@ -9,7 +9,7 @@ local Util = require('src/util')
 local M = {}
 
 M.TITLE = 'SetupLab Overlay'   -- NAME de la fenêtre dans manifest.ini
-M.FULL_H = 230                 -- hauteur rendue en dépliant, faute de mieux (taille du manifest)
+M.FULL_H = 196                 -- hauteur rendue en dépliant, faute de mieux (taille du manifest)
 M.RETRY_FRAMES = 120           -- fenêtre introuvable : nouvelle recherche après ces images
 
 -- appel d'une méthode de l'accès à la fenêtre (un argument au plus), protégé : fonctions C en jeu
@@ -79,6 +79,55 @@ function M.frame(host, state, opts)
     local dx, dy = tonumber(opts.dx) or 0, tonumber(opts.dy) or 0
     if (dx ~= 0 or dy ~= 0) and Util.isFinite(dx) and Util.isFinite(dy) then call(a, 'move', host.vec2(px + dx, py + dy)) end
   end
+end
+
+-- Premier placement de l'overlay (méthode commune v4, triple écran, décision du pilote du 17/12/2026) : sur un écran plus
+-- large que 2,5 fois sa hauteur (triple écran), une nouvelle installation reçoit l'overlay sur le tiers central, l'écran
+-- du milieu, une seule fois. Un joueur qui a déjà des données SetupLab garde la position donnée par CSP (une position
+-- choisie par le joueur ne bouge jamais) ; une position déjà entièrement dans le tiers central n'est pas touchée.
+-- fresh : aucune donnée SetupLab relue au lancement. Renvoie true une fois la décision prise (l'appelant la garde).
+function M.placeOnce(host, state, fresh)
+  local a = state.accessor
+  if a == nil then return false end
+  if not fresh then return true end
+  -- taille de l'écran dans l'espace de l'interface (celui des positions de fenêtres, échelle d'interface comprise) ;
+  -- à défaut, la fenêtre d'AC en pixels
+  local okU, sw, sh = pcall(function()
+    local s = host.ac.getUI().windowSize
+    return tonumber(s.x), tonumber(s.y)
+  end)
+  if not (okU and Util.isFinite(sw) and Util.isFinite(sh) and sh > 0) then
+    okU, sw, sh = pcall(function()
+      local sim = host.ac.getSim()
+      return tonumber(sim.windowWidth), tonumber(sim.windowHeight)
+    end)
+  end
+  if not (okU and Util.isFinite(sw) and Util.isFinite(sh) and sh > 0) then return true end
+  if sw <= 2.5 * sh then return true end
+  local okP, pos = call(a, 'position')
+  local okS, size = call(a, 'size')
+  local px, py = okP and pos and tonumber(pos.x), okP and pos and tonumber(pos.y)
+  local w = okS and size and tonumber(size.x)
+  if not (Util.isFinite(px) and Util.isFinite(py) and Util.isFinite(w)) then return true end
+  local third = sw / 3
+  if px >= third and px + w <= 2 * third then return true end
+  call(a, 'move', host.vec2(math.floor(third + math.max(0, third - w) / 2 + 0.5), py))
+  return true
+end
+
+-- Taille de l'overlay changée (réglage, 17/12/2026) : la fenêtre et la taille gardée par le cadenas suivent le rapport
+-- (réduit : la largeur seule, la hauteur dépliée gardée pour plus tard).
+function M.rescale(host, state, ratio, mini)
+  if not (Util.isFinite(ratio) and ratio > 0) then return end
+  local function r(v) return math.floor(v + 0.5) end
+  if state.lockSize then state.lockSize = { x = r(state.lockSize.x * ratio), y = r(state.lockSize.y * ratio) } end
+  if state.fullH then state.fullH = r(state.fullH * ratio) end
+  local a = state.accessor
+  if a == nil then return end
+  local okS, size = call(a, 'size')
+  local sx, sy = okS and size and tonumber(size.x), okS and size and tonumber(size.y)
+  if not (Util.isFinite(sx) and Util.isFinite(sy)) then return end
+  call(a, 'resize', host.vec2(r(sx * ratio), mini and sy or r(sy * ratio)))
 end
 
 -- Fermer : la fenêtre est cachée ; la barre d'apps de CSP la rouvre.

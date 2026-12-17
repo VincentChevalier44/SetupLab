@@ -197,7 +197,7 @@ tests['DS03 barre de l\'overlay : cadenas, glisser, réduire, fermer, gardés'] 
   overlayFrame(h)
   T.eq(app.settings.overlayMini, true, 'réduit')
   overlayFrame(h)
-  T.eq(w.h, 30, 'réduit : hauteur de la barre')
+  T.eq(w.h, math.floor(30 * 0.85 + 0.5), 'réduit : hauteur de la barre (taille 0,85 par défaut)')
   T.ok(shownText(h, 'EN VEILLE'), 'réduit : la barre reste')
   T.no(shownText(h, 'Cochez « SetupLab actif »'), 'réduit : plus de corps')
   h.click = 'overlay_mini'
@@ -417,6 +417,119 @@ end
 
 -- Demande de Vincent du 03/11/2026 : en replay, l'overlay ne s'affiche pas ; dès l'image où le replay commence, et
 -- de nouveau après.
+-- Tailles d'affichage (méthode responsive commune v4, décisions de Vincent du 17/12/2026) : taille du texte de la fenêtre
+-- (0,75 à 1,5) et de l'overlay (0,5 à 1,5), bornées, gardées d'une séance à l'autre ; la fenêtre de l'overlay suit sa
+-- taille, et la taille gardée par le cadenas aussi ; sous 640 px virtuels, l'échelle descend par pas de 0,05.
+tests['DS11 tailles d\'affichage : texte et overlay, bornées, gardées ; l\'overlay suit sa taille'] = function()
+  local Store = require('src/store')
+  local Dash = require('src/dash')
+  local h, app = boot('fr')
+  T.ok(waitFor(h, function() return app.discoveryState == 'done' end), 'découverte')
+  T.eq(app.settings.textScale, 0.85, 'texte : 0,85 par défaut (v5)')
+  T.eq(app.settings.overlayScale, 0.85, 'overlay : 0,85 par défaut (v5)')
+  -- échelle de la fenêtre (v5) : la taille choisie, réduite dès que la fenêtre est plus étroite que la mise en page complète
+  T.near(Dash.windowScale(1920, 1.5), 1.5, 1e-9, 'large : la taille choisie')
+  T.near(Dash.windowScale(663, 0.85), 0.85, 1e-9, 'fenêtre de départ : 0,85 (1e-6 compris)')
+  T.near(Dash.windowScale(624, 1), 0.8, 1e-9, '624 px à 1 : 0,8')
+  T.near(Dash.windowScale(390, 1), 0.5, 1e-9, '390 px : 0,5')
+  T.near(Dash.windowScale(200, 1), 0.5, 1e-9, 'plancher 0,5')
+  T.near(Dash.windowScale(1920, 9), 1.5, 1e-9, 'valeur hors bornes ramenée à 1,5')
+  T.near(Dash.windowScale(1000, 1.5), 1.25, 1e-9, '1000 px à 1,5 : 1,25 (largeur avant la taille choisie)')
+  T.near(Dash.windowScale(646, 0.85, 760), 0.85, 1e-9, 'Debug : 0,85 dans sa fenêtre de départ')
+  -- fenêtres de départ du manifeste : taille × 0,85
+  local manifest = PY.readApp('manifest.ini')
+  T.contains(manifest, 'SIZE=663,646', 'fenêtre principale 780 × 760 × 0,85')
+  T.contains(manifest, 'SIZE=357,196', 'overlay 420 × 230 × 0,85')
+  -- bornes
+  local v = Config.validate({ textScale = 3, overlayScale = 0.1 })
+  T.eq(v.textScale, 1.5, 'texte : au plus 1,5')
+  T.eq(v.overlayScale, 0.5, 'overlay : au moins 0,5')
+  -- overlay verrouillé à 420 × 230, puis taille 1,5 : la fenêtre et la taille gardée suivent
+  local w = h.appWindow
+  overlayFrame(h)
+  h.click = 'overlay_lock'
+  overlayFrame(h)
+  overlayFrame(h)
+  T.eq(app.settings.overlayLocked, true, 'cadenas fermé')
+  app.handleIntents({ setting = { key = 'overlayScale', value = 1.5 } })
+  overlayFrame(h)
+  overlayFrame(h)
+  T.eq(w.w, math.floor(420 * 1.5 / 0.85 + 0.5), 'largeur × 1,5 / 0,85')
+  T.eq(w.h, math.floor(230 * 1.5 / 0.85 + 0.5), 'hauteur × 1,5 / 0,85')
+  w.w, w.h = 500, 300
+  overlayFrame(h)
+  T.eq(w.w, math.floor(420 * 1.5 / 0.85 + 0.5), 'verrouillé : la taille gardée a suivi')
+  -- réduit : la barre à la nouvelle taille (30 × 1,5)
+  h.click = 'overlay_mini'
+  overlayFrame(h)
+  overlayFrame(h)
+  T.eq(w.h, 45, 'réduit : hauteur de la barre à la taille 1,5')
+  h.click = 'overlay_mini'
+  overlayFrame(h)
+  overlayFrame(h)
+  T.eq(w.h, math.floor(230 * 1.5 / 0.85 + 0.5), 'déplié : la hauteur d\'avant')
+  -- gardées d'une séance à l'autre
+  app.handleIntents({ setting = { key = 'textScale', value = 1.25 } })
+  app.storeFlush(true)
+  local entries = Store.parse(h.stored['setuplab:data'])
+  T.eq(entries.settings and entries.settings.textScale, 1.25, 'taille du texte écrite')
+  T.eq(entries.settings and entries.settings.overlayScale, 1.5, 'taille de l\'overlay écrite')
+  T.eq(app.perf.errors, 0, 'aucune erreur de dessin')
+end
+
+-- Overlay en triple écran (méthode commune v4, décision du pilote du 17/12/2026) : LOCK_OVERLAY_PLACEMENT_SETUPLAB.
+-- Nouvelle installation sur un écran plus large que 2,5 fois sa hauteur : l'overlay va une fois sur le tiers central ;
+-- joueur existant (données SetupLab relues) : la position donnée par CSP ne bouge jamais, même une fois ; écran simple ou
+-- position déjà dans le tiers central : rien ne bouge. La décision est gardée (overlayPlaced), jamais rejouée.
+tests['DS12 LOCK_OVERLAY_PLACEMENT_SETUPLAB : triple écran, centré une fois en nouvelle installation, jamais sinon'] = function()
+  local function bootWith(screenW, stored, x)
+    local h = Fake.new({ car = require('fixtures/cars/lamborghini_huracan_gt3_evo2'), track = require('fixtures/tracks/monza'),
+      skin = true, lang = 'fr', stored = stored, screenW = screenW, screenH = 1080 })
+    h.sim.raceSessionType = 1
+    h.texts = {}
+    Fake.install(h)
+    assert(loadfile(PY.appDir .. '/SetupLab.lua'))()
+    local app = rawget(_G, 'SETUPLAB').app
+    h.appWindow.x = x or h.appWindow.x
+    return h, app
+  end
+  -- nouvelle installation, 5760 × 1080, overlay posé par CSP à gauche : centré sur l'écran du milieu, une fois
+  local h, app = bootWith(5760, {})
+  T.eq(app.storeFresh, true, 'nouvelle installation reconnue')
+  overlayFrame(h)
+  T.eq(h.appWindow.x, 1920 + (1920 - 420) / 2, 'tiers central')
+  T.eq(h.appWindow.y, 80, 'hauteur inchangée')
+  T.eq(app.settings.overlayPlaced, true, 'décision gardée')
+  h.appWindow.x = 50
+  overlayFrame(h)
+  T.eq(h.appWindow.x, 50, 'déplacé ensuite par le joueur : ne revient jamais')
+  -- joueur existant (réglages relus), même écran : rien ne bouge, jamais
+  h, app = bootWith(5760, { ['setuplab:data'] = STORE.fr })
+  T.eq(app.storeFresh, false, 'joueur existant reconnu')
+  overlayFrame(h)
+  T.eq(h.appWindow.x, 100, 'joueur existant : position inchangée')
+  T.eq(h.appWindow.moves, 0, 'aucun déplacement')
+  T.eq(app.settings.overlayPlaced, true, 'clé posée sans rien déplacer')
+  -- nouvelle installation, position déjà dans le tiers central : pas touchée
+  h, app = bootWith(5760, {}, 2500)
+  overlayFrame(h)
+  T.eq(h.appWindow.x, 2500, 'déjà au centre : pas touchée')
+  T.eq(h.appWindow.moves, 0)
+  -- sans ac.getUI (ancienne CSP) : la taille de la fenêtre d'AC sert de repli
+  h, app = bootWith(5760, {})
+  h.ac.getUI = nil
+  overlayFrame(h)
+  T.eq(h.appWindow.x, 1920 + (1920 - 420) / 2, 'repli : tiers central')
+  -- nouvelle installation, écran simple (et ultra-large 21:9, 2,37 fois la hauteur) : rien ne bouge
+  for _, sw in ipairs({ 1920, 2560 }) do
+    h, app = bootWith(sw, {})
+    overlayFrame(h)
+    T.eq(h.appWindow.moves, 0, sw .. ' px : écran simple, rien ne bouge')
+    T.eq(app.settings.overlayPlaced, true)
+  end
+  T.eq(app.perf.errors, 0, 'aucune erreur de dessin')
+end
+
 tests['DS08 overlay : rien en replay'] = function()
   local h, app = boot('fr')
   T.ok(waitFor(h, function() return app.discoveryState == 'done' end), 'découverte')
