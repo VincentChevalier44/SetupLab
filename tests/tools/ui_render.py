@@ -25,8 +25,8 @@ from PIL import Image, ImageDraw  # noqa: E402
 TABS = ['Tour rapide', 'Course', 'Mémoire', 'Mesure', 'Réglages', 'Capacités', 'Aide']
 STATES = ['depart', 'v1', 'essai', 'validee', 'course']
 # méthode commune v4 (17/12/2026) : fenêtres dès 480 px, taille du texte 0,75 à 1,5 ; overlay 0,5 à 1,5
-SIZES = [(480, 390), (560, 460), (640, 520), (760, 700), (900, 700), (1100, 900), (1400, 900), (1920, 1000), (1920, 390)]
-SCALES = [0.75, 1, 1.25, 1.5]
+SIZES = [(390, 390), (480, 390), (663, 646), (640, 520), (760, 700), (900, 700), (1100, 900), (1400, 900), (1920, 1000), (1920, 390)]
+SCALES = [0.5, 0.85, 1, 1.5]
 OVERLAY_SIZES = [(280, 160), (420, 230), (640, 320)]
 OVERLAY_SCALES = [0.5, 1, 1.5]
 
@@ -366,7 +366,7 @@ def main():
                     texts = texts_of(recs)
                     key = f'{state}_{name}_{lang}_{w}x{h}' + ('' if sc == 1 else f'_s{sc}')
                     # PNG : échelle 1, et les bords de la matrice aux autres échelles
-                    if png and (sc == 1 or w <= 640 or w >= 1920 or kind == 'overlay'):
+                    if png and (sc in (1, 0.85) or w <= 640 or w >= 1920 or kind == 'overlay'):
                         render(recs, texts, w, h, full_h, out / f'{key}.png')
                     iss = issues(texts, recs, w, h, full_h)
                     if kind == 'main' and shown != tab:
@@ -376,6 +376,9 @@ def main():
                     kinds = {}
                     for it in iss:
                         kinds[it[0]] = kinds.get(it[0], 0) + 1
+                    fonts = [r[2] for r in recs if r[0] in ('s', 'S') and isinstance(r[2], (int, float))]
+                    if fonts:
+                        kinds['police_min'] = int(min(fonts))
                     report[key] = {'kinds': kinds, 'issues': iss[:120], 'errors': errors, 'height': full_h,
                                    'hash': fingerprint(recs)}
                     print(f'{key:52s} ' + ' '.join(f'{k}={v}' for k, v in sorted(kinds.items()))

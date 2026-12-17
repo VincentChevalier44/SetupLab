@@ -8,7 +8,7 @@ local M = {}
 M.appName = 'SetupLab'
 -- Première bêta publique (décision de Vincent du 22/10/2026 : « on la présentera comme la version bêta numéro
 -- un, v1.0 ») ; les versions 1.0.0 à 1.7.0 d'avant étaient internes (CHANGELOG.md).
-M.version = '1.0.0-beta.2.0.5.2'
+M.version = '1.0.0-beta.2.0.5.3'
 M.milestone = 'J0 à J8 (qualification, course, mesure, DRS, ERS, interface, persistance), chargement dans la voiture, affinage, pluie, '
   .. 'activation, mémoire du circuit, validation avant enregistrement, vos temps réels, vos retouches gardées'
 M.schemaVersion = 1   -- version du format de stockage (§13) ; une version plus récente est ignorée
@@ -153,8 +153,8 @@ M.settings = {
     label = 'Minutes de roulage avant une proposition (0 = sans)' },
   -- taille du texte de la fenêtre et taille de l'overlay (méthode responsive commune v4, décisions de Vincent du
   -- 17/12/2026 : fenêtre de 0,75 à 1,5, overlay de 0,5 à 1,5, par pas de 0,05)
-  { key = 'textScale', kind = 'number', default = 1, min = 0.75, max = 1.5, label = 'Taille du texte de la fenêtre' },
-  { key = 'overlayScale', kind = 'number', default = 1, min = 0.5, max = 1.5, label = 'Taille de l\'overlay' },
+  { key = 'textScale', kind = 'number', default = 0.85, min = 0.5, max = 1.5, label = 'Taille du texte de la fenêtre' },
+  { key = 'overlayScale', kind = 'number', default = 0.85, min = 0.5, max = 1.5, label = 'Taille de l\'overlay' },
   -- langue (décision de Vincent du 26/10/2026 : anglais par défaut, français au choix)
   { key = 'language', kind = 'enum', values = { 'en', 'fr' }, default = 'en', label = 'Langue' },
 }
@@ -167,11 +167,11 @@ for _, def in ipairs(M.settings) do M.byKey[def.key] = def end
 M.help = {
   overlayPlaced = 'Réglage interne, jamais affiché : l\'overlay a déjà reçu sa première place (sur l\'écran du milieu en triple '
     .. 'écran, seulement pour une nouvelle installation).',
-  textScale = 'Taille du texte et des pages de la fenêtre SetupLab (1 = normale). Plus petit : la fenêtre tient moins de '
-    .. 'place, sur un grand écran ou en triple écran. Une fenêtre étroite se réduit d\'elle-même pour garder sa mise en page ; '
-    .. 'le texte reste net à toutes les tailles.',
-  overlayScale = 'Taille de l\'overlay en jeu (1 = normale, de 0,5 à 1,5) : barre, textes et cadres suivent, et sa fenêtre '
-    .. 'aussi. Le texte reste net à toutes les tailles.',
+  textScale = 'Taille du texte et des pages de la fenêtre SetupLab (de 0,5 à 1,5, 0,85 par défaut). Rétrécir la fenêtre '
+    .. 'réduit tout en proportion, mise en page complète gardée ; l\'agrandir élargit la page sans grossir le texte au-delà de '
+    .. 'cette taille. Le texte reste net à toutes les tailles.',
+  overlayScale = 'Taille de l\'overlay en jeu (de 0,5 à 1,5, 0,85 par défaut) : barre, textes et cadres suivent, et sa '
+    .. 'fenêtre aussi. Le texte reste net à toutes les tailles.',
   compoundChoice = 'Composé de pneus imposé au calcul, par son numéro dans la voiture (0 = le premier). -1 : SetupLab choisit '
     .. 'lui-même le composé le plus rapide pour la température de piste mesurée.',
   fuelMarginPct = 'Carburant ajouté en course en plus de la consommation prévue, en pourcentage. Plus de marge : moins de '
@@ -447,11 +447,12 @@ M.K = {
   plotHeight = 120,           -- hauteur du graphique de vitesse (px)
   -- tableau de bord (demande de Vincent du 21/10/2026 : interface épurée, dense, adaptée à la largeur)
   uiWide = 720,               -- largeur à partir de laquelle réglages et graphiques sont côte à côte (px)
-  -- échelle des fenêtres (méthode responsive commune v4, décisions de Vincent du 17/12/2026) : taille du texte de 0,75 à
-  -- 1,5 ; fenêtre plus étroite que uiMinVirtual px virtuels : échelle réduite par pas de uiScaleStep, jamais sous 0,5 ;
-  -- overlay de 0,5 à 1,5
-  uiMinVirtual = 640, uiScaleStep = 0.05, uiScaleFloor = 0.5,
-  uiTextScaleMin = 0.75, uiTextScaleMax = 1.5, uiOverlayScaleMin = 0.5, uiOverlayScaleMax = 1.5,
+  -- échelle des fenêtres (méthode responsive commune v5, décisions du pilote du 17/12/2026 après-midi) : la fenêtre est un
+  -- zoom net, échelle = min(taille du texte, largeur / largeur de mise en page complète), par pas de uiScaleStep, jamais
+  -- sous 0,5 ; taille du texte et overlay de 0,5 à 1,5, défaut 0,85 ; plus étroite que uiMinVirtual px virtuels : échelle
+  -- réduite juste assez (dernier recours). uiDesignW : fenêtre principale (SIZE de départ à 1×), uiDesignWDebug : Debug.
+  uiMinVirtual = 640, uiScaleStep = 0.05, uiScaleFloor = 0.5, uiDesignW = 780, uiDesignWDebug = 760,
+  uiTextScaleMin = 0.5, uiTextScaleMax = 1.5, uiOverlayScaleMin = 0.5, uiOverlayScaleMax = 1.5,
   uiDashWide = 760,           -- pages Racing 26 : deux colonnes à partir de cette largeur de fenêtre, une en dessous (px ;
                               -- palier commun des apps WHK Racing, 16/12/2026 : 760, fenêtre minimale 640)
   uiNarrow = 420,             -- largeur sous laquelle le tableau des réglages passe à 3 colonnes (px)

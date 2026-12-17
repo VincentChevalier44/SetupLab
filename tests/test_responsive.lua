@@ -1,15 +1,18 @@
 -- Test verrouillé du responsive (demande du pilote du 16/12/2026 : fenêtres responsive et nettes ; méthode commune des apps
 -- WHK Racing, section 5, tenue par la session AdvancedIA) : LOCK_RESPONSIVE_SETUPLAB_206.
--- Chaque onglet de la fenêtre principale, l'overlay et la fenêtre Debug, en français et en anglais, de 480 à 1920 px et
--- aux tailles du texte 0,75, 1 et 1,5 (overlay : 0,5, 1 et 1,5 ; méthode v4, décisions de Vincent du 17/12/2026), à
+-- Méthode v5 (décisions du pilote du 17/12/2026 après-midi, verrou réécrit avec l'accord de Vincent le même jour) : la
+-- fenêtre est un zoom net. Chaque onglet de la fenêtre principale, l'overlay et la fenêtre Debug, en français et en
+-- anglais, de 390 à 1920 px et aux tailles du texte 0,5, 0,85 (défaut) et 1,5 (overlay aussi), à
 -- trois étapes du parcours (départ, version en essai avec « Modifier… » ouvert, course) ; texte mesuré avec les vraies
 -- polices de l'app (tests/fontmetrics.py, PIL ; hôte de dessin tests/geohost.lua). Exige :
 -- - tailles de police et positions du texte entières ;
 -- - aucun texte hors de la fenêtre, aucune colonne perdue (texte découpé sur le côté), aucun chevauchement de textes
 --   (plus de 2 px en largeur et en hauteur) ;
 -- - les mêmes commandes à toutes les largeurs ;
--- - la disposition elle-même : deux colonnes à partir de 760 px virtuels (fenêtre / échelle), une seule en dessous ; sous
---   640 px virtuels, l'échelle descend juste assez pour les tenir.
+-- - l'échelle v5 : 0,85 dans la fenêtre de départ (663 px), 0,5 dans une fenêtre de 390 px (780 × 0,5), jamais plus
+--   que la taille choisie ;
+-- - la disposition elle-même : mise en page complète (deux colonnes) à partir de 760 px virtuels, donc dès 390 px réels ;
+-- - la plus petite taille réelle de police relevée (5 px à 0,5, 8 px à 0,85 le 17/12/2026), jamais sous 5 px.
 local T = require('t')
 local Fake = require('fakehost')
 local Geo = require('geohost')
@@ -20,10 +23,11 @@ local tests = {}
 local STORE = { en = 'setuplab-store 1|settings#language=s:en', fr = 'setuplab-store 1|settings#language=s:fr' }
 local TABS = { 'Tour rapide', 'Course', 'Mémoire', 'Mesure', 'Réglages', 'Capacités', 'Aide' }
 -- 1920 × 390 : fenêtre basse, 260 px virtuels de haut à la taille 1,5 (ajout v4 du 17/12/2026)
-local SIZES = { { 480, 390 }, { 640, 520 }, { 760, 700 }, { 1100, 900 }, { 1920, 1000 }, { 1920, 390 } }
-local SCALES = { 0.75, 1, 1.5 }
+local SIZES = { { 390, 390 }, { 663, 646 }, { 760, 700 }, { 1100, 900 }, { 1920, 1000 }, { 1920, 390 } }
+local SCALES = { 0.5, 0.85, 1.5 }
 local OVERLAY = { { 280, 160 }, { 420, 230 }, { 640, 320 } }
-local OVERLAY_SCALES = { 0.5, 1, 1.5 }
+local OVERLAY_SCALES = { 0.5, 0.85, 1.5 }
+local MIN_FONT_PX = 5
 
 local function boot(lang)
   local h = Fake.new({ car = require('fixtures/cars/lamborghini_huracan_gt3_evo2'), track = require('fixtures/tracks/monza'),
@@ -153,13 +157,20 @@ local function allPages(h, app, lang, state)
       T.eq(app.ui.tab, tab, where)
       local seen, ids = check(h, w, where)
       -- mêmes commandes à toutes les largeurs (onglets compris)
-      if idsAt == nil then idsAt = ids else T.eq(ids, idsAt, 'mêmes commandes qu\'à 480 px (' .. where .. ')') end
+      if idsAt == nil then idsAt = ids else T.eq(ids, idsAt, 'mêmes commandes qu\'à 390 px (' .. where .. ')') end
+      -- plus petite police réelle
+      for _, r in ipairs(h.rec) do
+        if (r[1] == 's' or r[1] == 'S') and type(r[3]) == 'number' then
+          T.ok(r[3] >= MIN_FONT_PX, 'police de ' .. r[3] .. ' px sous ' .. MIN_FONT_PX .. ' px (' .. where .. ')')
+        end
+      end
       -- disposition : les pneus à droite à partir de 760 px, sous les autres panneaux en dessous
       if tab == 'Tour rapide' and state == 'essai' then
         local b = find(seen, tyres)
         T.ok(b ~= nil, 'panneau des pneus affiché (' .. where .. ')')
         if b then
           local wide = w / Dash.windowScale(w, scale) >= 760
+          T.ok(wide, 'v5 : mise en page complète à toutes les largeurs (' .. where .. ')')
           local twoCols = b[1] > w / 3
           T.eq(twoCols, wide, (wide and 'deux colonnes' or 'une colonne') .. ' attendues (' .. where .. ')')
         end
@@ -187,7 +198,11 @@ local function allPages(h, app, lang, state)
 end
 
 for _, lang in ipairs({ 'fr', 'en' }) do
-  tests['RSP01 LOCK_RESPONSIVE_SETUPLAB_206 (' .. lang .. ') : pages nettes et sans débordement de 480 à 1920 px'] = function()
+  tests['RSP01 LOCK_RESPONSIVE_SETUPLAB_206 (' .. lang .. ') : pages nettes et sans débordement de 390 à 1920 px (v5)'] = function()
+    local Dash = require('src/dash')
+    T.near(Dash.windowScale(663, 0.85), 0.85, 1e-9, 'v5 : 0,85 dans la fenêtre de départ')
+    T.near(Dash.windowScale(390, 0.85), 0.5, 1e-9, 'v5 : 0,5 à 390 px')
+    T.near(Dash.windowScale(1920, 0.85), 0.85, 1e-9, 'v5 : jamais plus que la taille choisie')
     local h, app = boot(lang)
     T.ok(waitFor(h, function() return app.discoveryState == 'done' end), 'découverte')
     pits(h)

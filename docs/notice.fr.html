@@ -261,7 +261,7 @@
   </ol>
     <h3>Mise à jour en jeu</h3>
   <p>Depuis la bêta 1.5.4, une fois par lancement d'AC, SetupLab lit sur GitHub le numéro de la dernière version publiée (réglage <strong>Vérifier les mises à jour au lancement</strong>, onglet RÉGLAGES, coché par défaut). Si elle est plus récente, la ligne « Mise à jour disponible » apparaît en haut de la fenêtre avec <span class="btn go">Mettre à jour</span>, à cliquer au stand, voiture arrêtée. Rien n'est téléchargé sans ce clic. SetupLab télécharge alors l'archive de la release, vérifie sa taille et son empreinte SHA-256, contrôle son contenu, puis remplace les fichiers de l'app d'un coup (ceux d'avant sont remis en cas d'échec) ; les fichiers de l'ancienne version qui n'existent plus partent à la Corbeille. CSP recharge ensuite SetupLab, qui revient en veille. Aucune donnée de jeu ni personnelle n'est envoyée ; GitHub voit seulement votre adresse IP, comme pour toute page web.</p>
-  <p>La fenêtre SetupLab se redimensionne librement, jusqu'à 480 × 390 pixels : sous 760, ses panneaux passent sur une colonne, et une fenêtre plus étroite se réduit d'elle-même pour garder sa mise en page. Le réglage <strong>Taille du texte de la fenêtre</strong> (onglet RÉGLAGES, Affichage, de 0,75 à 1,5) réduit ou agrandit toute la fenêtre, par exemple sur un grand écran ou en triple écran ; le texte reste net à toutes les tailles.</p>
+  <p>La fenêtre SetupLab fonctionne comme un zoom net : la rétrécir réduit tout en proportion, mise en page complète gardée, jusqu'à 390 × 390 pixels. Le réglage <strong>Taille du texte de la fenêtre</strong> (onglet RÉGLAGES, Affichage, de 0,5 à 1,5, 0,85 par défaut) fixe la taille la plus grande ; une fenêtre plus large élargit la page sans grossir le texte. Le texte reste net à toutes les tailles.</p>
   <p>En ligne, SetupLab fonctionne <strong>exactement comme hors ligne</strong>, dans toutes les séances (réglage <strong>Actif en ligne</strong>, onglet RÉGLAGES, coché par défaut : le décocher si le règlement d'une ligue interdit les apps ; SetupLab se met alors en pause en ligne). Rien n'est envoyé au serveur ; un setup imposé par le serveur ne se charge pas. Il se met en pause en replay.</p>
 </section>
 
@@ -383,7 +383,7 @@
     <li><strong>réduire</strong> ne garde que la barre, avec l'écart sur vos tours ;</li>
     <li><strong>fermer</strong> le cache ; la barre d'apps de CSP le rouvre.</li>
   </ul>
-  <p>Le cadenas et la réduction sont gardés d'une séance à l'autre. Le réglage <strong>Taille de l'overlay</strong> (onglet RÉGLAGES, Affichage, de 0,5 à 1,5) agrandit ou réduit tout l'overlay et sa fenêtre ; le texte reste net à toutes les tailles. Dessous :</p>
+  <p>Le cadenas et la réduction sont gardés d'une séance à l'autre. Le réglage <strong>Taille de l'overlay</strong> (onglet RÉGLAGES, Affichage, de 0,5 à 1,5, 0,85 par défaut) agrandit ou réduit tout l'overlay et sa fenêtre ; le texte reste net à toutes les tailles. Dessous :</p>
   <ul>
     <li><strong>Une version prête</strong> s'annonce en grand (« v1 prête », gain prévu, « rentrez au stand »), même quand la voiture a encore votre setup ou celui par défaut.</li>
     <li><strong>En haut, le verdict sur vos tours</strong> : le setup en piste, votre meilleur tour avec lui et avec le setup d'avant, puis <strong>Mieux de …</strong> en vert ou <strong>Moins bien de …</strong> en rouge.</li>

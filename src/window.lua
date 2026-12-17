@@ -9,7 +9,7 @@ local Util = require('src/util')
 local M = {}
 
 M.TITLE = 'SetupLab Overlay'   -- NAME de la fenêtre dans manifest.ini
-M.FULL_H = 230                 -- hauteur rendue en dépliant, faute de mieux (taille du manifest)
+M.FULL_H = 196                 -- hauteur rendue en dépliant, faute de mieux (taille du manifest)
 M.RETRY_FRAMES = 120           -- fenêtre introuvable : nouvelle recherche après ces images
 
 -- appel d'une méthode de l'accès à la fenêtre (un argument au plus), protégé : fonctions C en jeu
@@ -119,14 +119,14 @@ end
 -- (réduit : la largeur seule, la hauteur dépliée gardée pour plus tard).
 function M.rescale(host, state, ratio, mini)
   if not (Util.isFinite(ratio) and ratio > 0) then return end
-  if state.lockSize then state.lockSize = { x = state.lockSize.x * ratio, y = state.lockSize.y * ratio } end
-  if state.fullH then state.fullH = state.fullH * ratio end
+  local function r(v) return math.floor(v + 0.5) end
+  if state.lockSize then state.lockSize = { x = r(state.lockSize.x * ratio), y = r(state.lockSize.y * ratio) } end
+  if state.fullH then state.fullH = r(state.fullH * ratio) end
   local a = state.accessor
   if a == nil then return end
   local okS, size = call(a, 'size')
   local sx, sy = okS and size and tonumber(size.x), okS and size and tonumber(size.y)
   if not (Util.isFinite(sx) and Util.isFinite(sy)) then return end
-  local function r(v) return math.floor(v + 0.5) end
   call(a, 'resize', host.vec2(r(sx * ratio), mini and sy or r(sy * ratio)))
 end
 

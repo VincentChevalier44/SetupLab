@@ -18,4 +18,14 @@ EN = {
     'écran, seulement pour une nouvelle installation).':
         'Internal setting, never shown: the overlay has already been given its first place (on the middle screen with '
         'triple screens, only for a new install).',
+    'Taille du texte et des pages de la fenêtre SetupLab (de 0,5 à 1,5, 0,85 par défaut). Rétrécir la fenêtre '
+    "réduit tout en proportion, mise en page complète gardée ; l'agrandir élargit la page sans grossir le texte au-delà de "
+    'cette taille. Le texte reste net à toutes les tailles.':
+        'Size of the text and pages of the SetupLab window (0.5 to 1.5, 0.85 by default). Making the window narrower '
+        'shrinks everything in proportion, with the full layout kept; making it wider widens the page without making the '
+        'text larger than this size. The text stays sharp at every size.',
+    "Taille de l'overlay en jeu (de 0,5 à 1,5, 0,85 par défaut) : barre, textes et cadres suivent, et sa "
+    'fenêtre aussi. Le texte reste net à toutes les tailles.':
+        'Size of the in-game overlay (0.5 to 1.5, 0.85 by default): its bar, texts and frames follow, and so does its '
+        'window. The text stays sharp at every size.',
 }

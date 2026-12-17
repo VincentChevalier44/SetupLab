@@ -131,6 +131,8 @@ def runtime():
             cache[key] = hit
         return hit
     py['measure'] = measure
+    # lecture d'un fichier de l'app (manifest.ini…) : io n'existe pas dans l'hôte de test
+    py['readApp'] = lambda rel: (APP / rel).read_text(encoding='utf-8')
     g.PY = py
     lua.execute(
         "local allowed = {}\n"

@@ -197,7 +197,7 @@ tests['DS03 barre de l\'overlay : cadenas, glisser, réduire, fermer, gardés'] 
   overlayFrame(h)
   T.eq(app.settings.overlayMini, true, 'réduit')
   overlayFrame(h)
-  T.eq(w.h, 30, 'réduit : hauteur de la barre')
+  T.eq(w.h, math.floor(30 * 0.85 + 0.5), 'réduit : hauteur de la barre (taille 0,85 par défaut)')
   T.ok(shownText(h, 'EN VEILLE'), 'réduit : la barre reste')
   T.no(shownText(h, 'Cochez « SetupLab actif »'), 'réduit : plus de corps')
   h.click = 'overlay_mini'
@@ -425,19 +425,21 @@ tests['DS11 tailles d\'affichage : texte et overlay, bornées, gardées ; l\'ove
   local Dash = require('src/dash')
   local h, app = boot('fr')
   T.ok(waitFor(h, function() return app.discoveryState == 'done' end), 'découverte')
-  T.eq(app.settings.textScale, 1, 'texte : 1 par défaut')
-  T.eq(app.settings.overlayScale, 1, 'overlay : 1 par défaut')
-  -- réglages affichés dans RÉGLAGES
-  h.tab = 'Réglages'
-  frames(h, 1)
-  h.tab = nil
-  -- échelle de la fenêtre : la taille choisie, réduite juste assez pour tenir 640 px virtuels
+  T.eq(app.settings.textScale, 0.85, 'texte : 0,85 par défaut (v5)')
+  T.eq(app.settings.overlayScale, 0.85, 'overlay : 0,85 par défaut (v5)')
+  -- échelle de la fenêtre (v5) : la taille choisie, réduite dès que la fenêtre est plus étroite que la mise en page complète
   T.near(Dash.windowScale(1920, 1.5), 1.5, 1e-9, 'large : la taille choisie')
-  T.near(Dash.windowScale(480, 1), 0.75, 1e-9, '480 px : 0,75')
-  T.near(Dash.windowScale(800, 1.5), 1.25, 1e-9, '800 px à 1,5 : 1,25')
-  T.near(Dash.windowScale(560, 0.75), 0.75, 1e-9, '560 px à 0,75 : rien à réduire')
+  T.near(Dash.windowScale(663, 0.85), 0.85, 1e-9, 'fenêtre de départ : 0,85 (1e-6 compris)')
+  T.near(Dash.windowScale(624, 1), 0.8, 1e-9, '624 px à 1 : 0,8')
+  T.near(Dash.windowScale(390, 1), 0.5, 1e-9, '390 px : 0,5')
   T.near(Dash.windowScale(200, 1), 0.5, 1e-9, 'plancher 0,5')
-  T.near(Dash.windowScale(1000, 9), 1.5, 1e-9, 'valeur hors bornes ramenée à 1,5')
+  T.near(Dash.windowScale(1920, 9), 1.5, 1e-9, 'valeur hors bornes ramenée à 1,5')
+  T.near(Dash.windowScale(1000, 1.5), 1.25, 1e-9, '1000 px à 1,5 : 1,25 (largeur avant la taille choisie)')
+  T.near(Dash.windowScale(646, 0.85, 760), 0.85, 1e-9, 'Debug : 0,85 dans sa fenêtre de départ')
+  -- fenêtres de départ du manifeste : taille × 0,85
+  local manifest = PY.readApp('manifest.ini')
+  T.contains(manifest, 'SIZE=663,646', 'fenêtre principale 780 × 760 × 0,85')
+  T.contains(manifest, 'SIZE=357,196', 'overlay 420 × 230 × 0,85')
   -- bornes
   local v = Config.validate({ textScale = 3, overlayScale = 0.1 })
   T.eq(v.textScale, 1.5, 'texte : au plus 1,5')
@@ -452,11 +454,11 @@ tests['DS11 tailles d\'affichage : texte et overlay, bornées, gardées ; l\'ove
   app.handleIntents({ setting = { key = 'overlayScale', value = 1.5 } })
   overlayFrame(h)
   overlayFrame(h)
-  T.eq(w.w, 630, 'largeur × 1,5')
-  T.eq(w.h, 345, 'hauteur × 1,5')
+  T.eq(w.w, math.floor(420 * 1.5 / 0.85 + 0.5), 'largeur × 1,5 / 0,85')
+  T.eq(w.h, math.floor(230 * 1.5 / 0.85 + 0.5), 'hauteur × 1,5 / 0,85')
   w.w, w.h = 500, 300
   overlayFrame(h)
-  T.eq(w.w, 630, 'verrouillé : la taille gardée a suivi')
+  T.eq(w.w, math.floor(420 * 1.5 / 0.85 + 0.5), 'verrouillé : la taille gardée a suivi')
   -- réduit : la barre à la nouvelle taille (30 × 1,5)
   h.click = 'overlay_mini'
   overlayFrame(h)
@@ -465,7 +467,7 @@ tests['DS11 tailles d\'affichage : texte et overlay, bornées, gardées ; l\'ove
   h.click = 'overlay_mini'
   overlayFrame(h)
   overlayFrame(h)
-  T.eq(w.h, 345, 'déplié : la hauteur d\'avant')
+  T.eq(w.h, math.floor(230 * 1.5 / 0.85 + 0.5), 'déplié : la hauteur d\'avant')
   -- gardées d'une séance à l'autre
   app.handleIntents({ setting = { key = 'textScale', value = 1.25 } })
   app.storeFlush(true)

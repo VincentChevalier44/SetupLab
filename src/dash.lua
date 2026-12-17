@@ -91,11 +91,14 @@ local function bsize(w, h) return vec(3, math.max(1, pix(w * X.s)), math.max(1, 
 -- contrôles ImGui natifs (curseurs, saisie) : leur hauteur ne suit pas l'échelle (aucune échelle de police par fenêtre
 -- dans CSP) ; leurs lignes gardent la place de NATIVE_H px réels
 local NATIVE_H = 22
--- échelle d'une fenêtre de réglages de W px : taille du texte choisie, réduite par pas entiers de 0,05 juste assez pour tenir
--- 640 px virtuels, jamais sous 0,5
-local function windowScale(W, chosen)
-  local s = Util.clamp(tonumber(chosen) or 1, K.uiTextScaleMin, K.uiTextScaleMax)
-  if W / s < K.uiMinVirtual then s = math.floor(W / K.uiMinVirtual / K.uiScaleStep + 1e-6) * K.uiScaleStep end
+-- échelle d'une fenêtre de réglages de W px (méthode v5 : la fenêtre est un zoom net) : la taille du texte choisie, réduite
+-- par pas de 0,05 dès que la fenêtre est plus étroite que la mise en page complète (designW px à 1×), jamais sous 0,5 ;
+-- en dernier recours, juste assez pour tenir 640 px virtuels
+local function windowScale(W, chosen, designW)
+  local step = K.uiScaleStep
+  local s = Util.clamp(tonumber(chosen) or 0.85, K.uiTextScaleMin, K.uiTextScaleMax)
+  s = math.min(s, math.floor(W / (designW or K.uiDesignW) / step + 1e-6) * step)
+  if W / s < K.uiMinVirtual then s = math.floor(W / K.uiMinVirtual / step + 1e-6) * step end
   return math.max(K.uiScaleFloor, s)
 end
 M.windowScale = windowScale
@@ -1438,7 +1441,9 @@ local function versionsPanel(kind, r, x, y, w, dry)
     if #list >= 3 then break end
   end
   local stacked = w - 28 < 470
-  local h = (#list > 0 and 54 or 0) + 46 + 14 + (stacked and 36 or 0)
+  -- saisie du nom (ImGui natif, NATIVE_H px réels) : place en plus sous elle aux petites échelles
+  local ext = stacked and math.max(0, math.ceil(NATIVE_H / X.s) - 30) or 0
+  local h = (#list > 0 and 54 or 0) + 46 + 14 + (stacked and (36 + ext) or 0)
   if dry then return h end
   panel(x, y, x + w, y + h)
   local px, pw = x + 14, w - 28
@@ -1494,12 +1499,12 @@ local function versionsPanel(kind, r, x, y, w, dry)
     if not (last and last.version == r.version and last.status == nil) then n = r.version + 1 end
     local s = '› ' .. base .. '_v' .. n .. '.ini · ' .. L.t('à la validation')
     if stacked then
-      text('mono', 11, fitted('mono', 11, s, pw), px, cy + 36, c.grey)
+      text('mono', 11, fitted('mono', 11, s, pw), px, cy + 36 + ext, c.grey)
     else
       text('mono', 11, fitted('mono', 11, s, pw - 80 - inputW - stopW - 24), fx + inputW + 10, cy + 8, c.grey)
     end
   end
-  local stopY = stacked and (cy + 54) or cy
+  local stopY = stacked and (cy + 54 + ext) or cy
   if stacked then stopW = math.min(pw, stopW) end
   if button(stopLabel, stacked and px or (px + pw - stopW), stopY, stopW, 28, nil, 13) then
     if r.active then X.intents.refineStop = true else X.intents.refineStart = kind end
@@ -1900,7 +1905,9 @@ end
 local function lapsRow(px, cy, pw, dry)
   local app, c = X.app, X.c
   local below = pw - 330 < 120
-  local h = below and 58 or 40
+  -- curseur ImGui natif (NATIVE_H px réels) : la ligne s'agrandit aux petites échelles
+  local ext = math.max(0, math.ceil(NATIVE_H / X.s) - 32)
+  local h = (below and 58 or 40) + ext
   if dry then return h end
   lab('Tours de la course', px, cy + 8)
   local laps = app.raceLaps or 0
@@ -1921,7 +1928,7 @@ local function lapsRow(px, cy, pw, dry)
   local hint = X.U.sessionRaceLaps(app)
   local hs = hint and L.f('prévu par la séance : %s tours · gardé pour ce circuit', hint) or L.t('gardé pour ce circuit')
   if below then
-    text('text', 11, fitted('text', 11, hs, pw), px, cy + 36, c.grey)
+    text('text', 11, fitted('text', 11, hs, pw), px, cy + 36 + ext, c.grey)
   else
     text('text', 11, fitted('text', 11, hs, pw - 330), sx + 170, cy + 7, c.grey)
   end
@@ -3399,7 +3406,7 @@ function M.overlay(host, app, U, intents)
   if not (okS and size and Util.isFinite(size.x) and Util.isFinite(size.y)) then return false end
   X.ox, X.oy = 0, 0
   -- taille de l'overlay (0,5 à 1,5, décision de Vincent du 17/12/2026) : tout suit, texte au pixel entier
-  X.s = Util.clamp(tonumber(app.settings.overlayScale) or 1, K.uiOverlayScaleMin, K.uiOverlayScaleMax)
+  X.s = Util.clamp(tonumber(app.settings.overlayScale) or 0.85, K.uiOverlayScaleMin, K.uiOverlayScaleMax)
   local W, H = size.x / X.s, size.y / X.s
   local c = X.c
   app.ui.overlayWin = app.ui.overlayWin or {}
@@ -3454,7 +3461,7 @@ function M.debug(host, app, U)
   if not (okC and origin and okS and size and Util.isFinite(size.x)) then return false end
   X.ox, X.oy = origin.x, origin.y
   -- même échelle que la fenêtre principale (taille du texte, plancher sous 640 px virtuels)
-  X.s = windowScale(size.x - 2 * origin.x, app.settings.textScale)
+  X.s = windowScale(size.x - 2 * origin.x, app.settings.textScale, K.uiDesignWDebug)
   local W = (size.x - 2 * origin.x) / X.s
   local c = X.c
   rect(-origin.x / X.s, -origin.y / X.s, (size.x - origin.x) / X.s, (size.y - origin.y) / X.s, c.bg)
