@@ -1,14 +1,15 @@
 -- Test verrouillé du responsive (demande du pilote du 16/12/2026 : fenêtres responsive et nettes ; méthode commune des apps
 -- WHK Racing, section 5, tenue par la session AdvancedIA) : LOCK_RESPONSIVE_SETUPLAB_206.
--- Chaque onglet de la fenêtre principale, l'overlay et la fenêtre Debug, en français et en anglais, de 640 à 1920 px, à
+-- Chaque onglet de la fenêtre principale, l'overlay et la fenêtre Debug, en français et en anglais, de 480 à 1920 px et
+-- aux tailles du texte 0,75, 1 et 1,5 (overlay : 0,5, 1 et 1,5 ; méthode v4, décisions de Vincent du 17/12/2026), à
 -- trois étapes du parcours (départ, version en essai avec « Modifier… » ouvert, course) ; texte mesuré avec les vraies
 -- polices de l'app (tests/fontmetrics.py, PIL ; hôte de dessin tests/geohost.lua). Exige :
 -- - tailles de police et positions du texte entières ;
 -- - aucun texte hors de la fenêtre, aucune colonne perdue (texte découpé sur le côté), aucun chevauchement de textes
 --   (plus de 2 px en largeur et en hauteur) ;
 -- - les mêmes commandes à toutes les largeurs ;
--- - la disposition elle-même : deux colonnes à partir de 760 px de fenêtre, une seule en dessous.
--- SetupLab n'a pas de réglage de taille de texte : échelle 1 seulement (règle 2.1 de la méthode).
+-- - la disposition elle-même : deux colonnes à partir de 760 px virtuels (fenêtre / échelle), une seule en dessous ; sous
+--   640 px virtuels, l'échelle descend juste assez pour les tenir.
 local T = require('t')
 local Fake = require('fakehost')
 local Geo = require('geohost')
@@ -18,8 +19,11 @@ local tests = {}
 
 local STORE = { en = 'setuplab-store 1|settings#language=s:en', fr = 'setuplab-store 1|settings#language=s:fr' }
 local TABS = { 'Tour rapide', 'Course', 'Mémoire', 'Mesure', 'Réglages', 'Capacités', 'Aide' }
-local SIZES = { { 640, 520 }, { 760, 700 }, { 900, 700 }, { 1100, 900 }, { 1400, 900 }, { 1920, 1000 } }
+-- 1920 × 390 : fenêtre basse, 260 px virtuels de haut à la taille 1,5 (ajout v4 du 17/12/2026)
+local SIZES = { { 480, 390 }, { 640, 520 }, { 760, 700 }, { 1100, 900 }, { 1920, 1000 }, { 1920, 390 } }
+local SCALES = { 0.75, 1, 1.5 }
 local OVERLAY = { { 280, 160 }, { 420, 230 }, { 640, 320 } }
+local OVERLAY_SCALES = { 0.5, 1, 1.5 }
 
 local function boot(lang)
   local h = Fake.new({ car = require('fixtures/cars/lamborghini_huracan_gt3_evo2'), track = require('fixtures/tracks/monza'),
@@ -53,8 +57,10 @@ end
 local function pits(h) h.car.isInPit, h.car.isInPitlane, h.car.speedMs = true, true, 0 end
 
 -- deux images d'une fenêtre (hauteurs des fenêtres enfants établies) ; la dernière reste dans h.rec
-local function draw(h, kind, w, hh, tab)
+local function draw(h, kind, w, hh, tab, scale)
   h.tab = tab
+  local app = rawget(_G, 'SETUPLAB').app
+  if kind == 'overlay' then app.settings.overlayScale = scale or 1 else app.settings.textScale = scale or 1 end
   for _ = 1, 2 do
     h.ids, h.idScope = {}, ''
     if kind == 'overlay' then
@@ -136,42 +142,52 @@ local function allPages(h, app, lang, state)
   pits(h)
   -- repère de disposition : le panneau des pneus (à droite en deux colonnes, sous les autres en une seule)
   local tyres = L.t('Pneus à chaud · psi'):upper():gsub('à', 'À')
+  local Dash = require('src/dash')
   for _, tab in ipairs(TABS) do
     local idsAt = nil
+    for _, scale in ipairs(SCALES) do
     for _, size in ipairs(SIZES) do
       local w, hh = size[1], size[2]
-      local where = lang .. ' ' .. state .. ' ' .. tab .. ' ' .. w .. ' px'
-      draw(h, 'main', w, hh, tab)
+      local where = lang .. ' ' .. state .. ' ' .. tab .. ' ' .. w .. ' px, texte ' .. scale
+      draw(h, 'main', w, hh, tab, scale)
       T.eq(app.ui.tab, tab, where)
       local seen, ids = check(h, w, where)
       -- mêmes commandes à toutes les largeurs (onglets compris)
-      if idsAt == nil then idsAt = ids else T.eq(ids, idsAt, 'mêmes commandes qu\'à 640 px (' .. where .. ')') end
+      if idsAt == nil then idsAt = ids else T.eq(ids, idsAt, 'mêmes commandes qu\'à 480 px (' .. where .. ')') end
       -- disposition : les pneus à droite à partir de 760 px, sous les autres panneaux en dessous
       if tab == 'Tour rapide' and state == 'essai' then
         local b = find(seen, tyres)
         T.ok(b ~= nil, 'panneau des pneus affiché (' .. where .. ')')
         if b then
+          local wide = w / Dash.windowScale(w, scale) >= 760
           local twoCols = b[1] > w / 3
-          T.eq(twoCols, w >= 760, (w >= 760 and 'deux colonnes' or 'une colonne') .. ' attendues (' .. where .. ')')
+          T.eq(twoCols, wide, (wide and 'deux colonnes' or 'une colonne') .. ' attendues (' .. where .. ')')
         end
       end
     end
-  end
-  for _, size in ipairs(OVERLAY) do
-    draw(h, 'overlay', size[1], size[2])
-    check(h, size[1], lang .. ' ' .. state .. ' overlay ' .. size[1] .. ' px')
-  end
-  for _, size in ipairs(SIZES) do
-    if size[1] <= 1100 then
-      draw(h, 'debug', size[1], size[2])
-      check(h, size[1], lang .. ' ' .. state .. ' Debug ' .. size[1] .. ' px')
     end
   end
+  for _, scale in ipairs(OVERLAY_SCALES) do
+    for _, size in ipairs(OVERLAY) do
+      local w, hh = math.floor(size[1] * scale + 0.5), math.floor(size[2] * scale + 0.5)
+      draw(h, 'overlay', w, hh, nil, scale)
+      check(h, w, lang .. ' ' .. state .. ' overlay ' .. w .. ' px, taille ' .. scale)
+    end
+  end
+  for _, scale in ipairs(SCALES) do
+    for _, size in ipairs(SIZES) do
+      if size[1] <= 1100 then
+        draw(h, 'debug', size[1], size[2], nil, scale)
+        check(h, size[1], lang .. ' ' .. state .. ' Debug ' .. size[1] .. ' px, texte ' .. scale)
+      end
+    end
+  end
+  app.settings.textScale, app.settings.overlayScale = 1, 1
   T.eq(app.perf.errors, 0, lang .. ' ' .. state .. ' : aucune erreur de dessin')
 end
 
 for _, lang in ipairs({ 'fr', 'en' }) do
-  tests['RSP01 LOCK_RESPONSIVE_SETUPLAB_206 (' .. lang .. ') : pages nettes et sans débordement de 640 à 1920 px'] = function()
+  tests['RSP01 LOCK_RESPONSIVE_SETUPLAB_206 (' .. lang .. ') : pages nettes et sans débordement de 480 à 1920 px'] = function()
     local h, app = boot(lang)
     T.ok(waitFor(h, function() return app.discoveryState == 'done' end), 'découverte')
     pits(h)

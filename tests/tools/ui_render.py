@@ -24,8 +24,11 @@ from PIL import Image, ImageDraw  # noqa: E402
 
 TABS = ['Tour rapide', 'Course', 'Mémoire', 'Mesure', 'Réglages', 'Capacités', 'Aide']
 STATES = ['depart', 'v1', 'essai', 'validee', 'course']
-SIZES = [(640, 520), (760, 700), (900, 700), (1100, 900), (1400, 900), (1920, 1000)]
+# méthode commune v4 (17/12/2026) : fenêtres dès 480 px, taille du texte 0,75 à 1,5 ; overlay 0,5 à 1,5
+SIZES = [(480, 390), (560, 460), (640, 520), (760, 700), (900, 700), (1100, 900), (1400, 900), (1920, 1000), (1920, 390)]
+SCALES = [0.75, 1, 1.25, 1.5]
 OVERLAY_SIZES = [(280, 160), (420, 230), (640, 320)]
+OVERLAY_SCALES = [0.5, 1, 1.5]
 
 SCENARIO = r"""
 local lang = ...
@@ -84,14 +87,30 @@ function api.state(name)
     app.handleIntents({ refineJudge = { version = e.version, verdict = 'valider' } })
     waitFor(function() return app.loadCheck == nil end)
   elseif name == 'course' then
-    h.tab = 'Tour rapide'
-    h.click = 'step_continue'
-    frame(); frame()
+    -- même parcours que le test verrouillé (tests/test_responsive.lua) : chaque bouton attendu avant le clic
+    local r = app.refine
+    for _ = 1, 30 do
+      h.tab = 'Tour rapide'
+      h.click = 'step_continue'
+      frame()
+      if r.choice == nil and h.click == nil then break end
+    end
+    h.click = nil
     app.handleIntents({ raceLaps = 12 })
-    h.tab = 'Course'
-    frame(); frame()
-    h.click = 'race_from_' .. e.file
-    frame(); frame()
+    local raceId = nil
+    for _ = 1, 600 do
+      h.tab = 'Course'
+      frame()
+      for _, rr in ipairs(h.rec) do
+        if rr[1] == 'b' and tostring(rr[2]):find('^race_from_') then raceId = rr[2] end
+      end
+      if raceId then break end
+    end
+    assert(raceId, 'course depuis la qualif validée jamais proposée')
+    h.click = raceId
+    frame()
+    h.click = nil
+    assert(app.refine and app.refine.kind == 'race', 'course non partie : ' .. tostring(app.ui.message))
     waitFor(function() return app.race ~= nil and app.race.state == 'done' end)
     pits()
   end
@@ -102,9 +121,10 @@ function api.state(name)
   return app.perf.errors
 end
 -- une page : 3 images (mesures et hauteurs des fenêtres enfants établies), la dernière enregistrée
-function api.draw(kind, w, hh, tab)
+function api.draw(kind, w, hh, tab, scale)
   W, H = w, hh
   h.tab = tab
+  if kind == 'overlay' then app.settings.overlayScale = scale or 1 else app.settings.textScale = scale or 1 end
   for _ = 1, 3 do
     h.ids, h.idScope = {}, ''
     if kind == 'overlay' then
@@ -270,6 +290,21 @@ def issues(texts, recs, w, h, full_h):
     return found
 
 
+def fingerprint(recs):
+    """Empreinte des appels de dessin (nombres à 1/1000) : deux versions du code qui dessinent pareil ont la même."""
+    import hashlib
+
+    def norm(v, top=True):
+        # coordonnées au pixel (formes autrefois au sous-pixel, aujourd'hui arrondies), couleurs à 1/1000
+        if isinstance(v, (int, float)) and not isinstance(v, bool):
+            return str(int(v + 0.5) if v >= 0 else -int(-v + 0.5)) if top else f'{v:.3f}'
+        if hasattr(v, 'keys') or hasattr(v, 'values'):
+            return '{' + ','.join(norm(v[k], False) for k in sorted(v.keys(), key=str)) + '}'
+        return str(v)
+    text = '\n'.join('|'.join(norm(x) for x in r) for r in recs)
+    return hashlib.md5(text.encode('utf-8')).hexdigest()
+
+
 def pages():
     for tab in TABS:
         yield 'main_' + tab.replace(' ', '_').replace('é', 'e').replace('É', 'E'), 'main', tab
@@ -284,14 +319,16 @@ def main():
     out = Path(args[0])
     out.mkdir(parents=True, exist_ok=True)
     only = args[1] if len(args) > 1 and args[1] != '-' else None
-    matrix = [(w, h, lang) for lang in ('fr', 'en') for (w, h) in SIZES]
+    matrix = [(w, h, sc, lang) for lang in ('fr', 'en') for sc in SCALES for (w, h) in SIZES]
     if len(args) > 2:
         matrix = []
-        for s in args[2].split(','):
-            w, h, lang = s.split('x')
-            matrix.append((int(w), int(h), lang))
+        for item in args[2].split(','):
+            parts = item.split('x')
+            if len(parts) == 3:
+                parts = [parts[0], parts[1], '1', parts[2]]
+            matrix.append((int(parts[0]), int(parts[1]), float(parts[2]), parts[3]))
     report = {}
-    for lang in sorted({m[2] for m in matrix}, key=lambda x: x != 'fr'):
+    for lang in sorted({m[3] for m in matrix}, key=lambda x: x != 'fr'):
         lua = run_tests.runtime()
         cache = {}
 
@@ -305,7 +342,8 @@ def main():
         lua.globals().PY.measure = measure
         print(f'langue {lang} : préparation des états', flush=True)
         api = lua.execute(SCENARIO, lang)
-        sizes = [(w, h) for (w, h, lg) in matrix if lg == lang]
+        sizes = [(w, h, sc) for (w, h, sc, lg) in matrix if lg == lang]
+        scales = sorted({sc for (_, _, sc) in sizes})
         for state in STATES:
             errors = api.state(state)
             print(f'état {state} prêt', flush=True)
@@ -314,28 +352,32 @@ def main():
                 if only and only not in name and only not in state:
                     continue
                 if kind == 'overlay':
-                    variants = OVERLAY_SIZES
+                    # fenêtre de l'overlay à la taille choisie (elle suit le réglage)
+                    osc = OVERLAY_SCALES if len(scales) > 1 else [1]
+                    variants = [(round(w * sc), round(h * sc), sc) for sc in osc for (w, h) in OVERLAY_SIZES]
                 elif kind == 'debug':
-                    variants = [(w, h) for (w, h) in sizes if w <= 1100]
+                    variants = [v for v in sizes if v[0] <= 1100]
                 else:
                     variants = sizes
-                for (w, h) in variants:
-                    rec, max_y, errors, shown = api.draw(kind, w, h, tab)
+                for (w, h, sc) in variants:
+                    rec, max_y, errors, shown = api.draw(kind, w, h, tab, sc)
                     recs = records(rec)
                     full_h = max(h, int(max_y) + 8)
                     texts = texts_of(recs)
-                    key = f'{state}_{name}_{lang}_{w}x{h}'
-                    if png:
+                    key = f'{state}_{name}_{lang}_{w}x{h}' + ('' if sc == 1 else f'_s{sc}')
+                    # PNG : échelle 1, et les bords de la matrice aux autres échelles
+                    if png and (sc == 1 or w <= 640 or w >= 1920 or kind == 'overlay'):
                         render(recs, texts, w, h, full_h, out / f'{key}.png')
                     iss = issues(texts, recs, w, h, full_h)
                     if kind == 'main' and shown != tab:
                         iss.append(('onglet', f'{tab} demandé, {shown} affiché', 0))
                     ids = sorted({r[1] for r in recs if r[0] == 'b' and not str(r[1]).startswith('tab_')})
-                    ids_by_page.setdefault(name, {})[w] = ids
+                    ids_by_page.setdefault(name, {})[(w, sc)] = ids
                     kinds = {}
                     for it in iss:
                         kinds[it[0]] = kinds.get(it[0], 0) + 1
-                    report[key] = {'kinds': kinds, 'issues': iss[:120], 'errors': errors, 'height': full_h}
+                    report[key] = {'kinds': kinds, 'issues': iss[:120], 'errors': errors, 'height': full_h,
+                                   'hash': fingerprint(recs)}
                     print(f'{key:52s} ' + ' '.join(f'{k}={v}' for k, v in sorted(kinds.items()))
                           + (f' ERREURS={errors}' if errors else ''), flush=True)
             # commandes perdues selon la largeur (fenêtre principale, à partir de 640)
@@ -343,8 +385,8 @@ def main():
                 allids = set().union(*by_w.values())
                 for w, ids in by_w.items():
                     lost = sorted(allids - set(ids))
-                    if lost and not name.startswith('overlay') and w >= 640:
-                        key = f'{state}_{name}_{lang}_{w}'
+                    if lost and not name.startswith('overlay'):
+                        key = f'{state}_{name}_{lang}_{w[0]}_s{w[1]}'
                         report.setdefault('_commandes', {})[key] = lost
                         print(f'{key:52s} commandes absentes : {lost}', flush=True)
     (out / 'report.json').write_text(json.dumps(report, ensure_ascii=False, indent=1), encoding='utf-8')

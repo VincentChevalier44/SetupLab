@@ -81,6 +81,46 @@ function M.frame(host, state, opts)
   end
 end
 
+-- Premier placement de l'overlay (méthode commune v4, triple écran, décision du pilote du 17/12/2026) : sur un écran plus
+-- large que 2,5 fois sa hauteur (triple écran), une nouvelle installation reçoit l'overlay sur le tiers central, l'écran
+-- du milieu, une seule fois. Un joueur qui a déjà des données SetupLab garde la position donnée par CSP (une position
+-- choisie par le joueur ne bouge jamais) ; une position déjà entièrement dans le tiers central n'est pas touchée.
+-- fresh : aucune donnée SetupLab relue au lancement. Renvoie true une fois la décision prise (l'appelant la garde).
+function M.placeOnce(host, state, fresh)
+  local a = state.accessor
+  if a == nil then return false end
+  if not fresh then return true end
+  local okSim, sim = pcall(function() return host.ac.getSim() end)
+  local okW, sw = pcall(function() return tonumber(sim.windowWidth) end)
+  local okH, sh = pcall(function() return tonumber(sim.windowHeight) end)
+  if not (okSim and okW and okH and Util.isFinite(sw) and Util.isFinite(sh) and sh > 0) then return true end
+  if sw <= 2.5 * sh then return true end
+  local okP, pos = call(a, 'position')
+  local okS, size = call(a, 'size')
+  local px, py = okP and pos and tonumber(pos.x), okP and pos and tonumber(pos.y)
+  local w = okS and size and tonumber(size.x)
+  if not (Util.isFinite(px) and Util.isFinite(py) and Util.isFinite(w)) then return true end
+  local third = sw / 3
+  if px >= third and px + w <= 2 * third then return true end
+  call(a, 'move', host.vec2(math.floor(third + math.max(0, third - w) / 2 + 0.5), py))
+  return true
+end
+
+-- Taille de l'overlay changée (réglage, 17/12/2026) : la fenêtre et la taille gardée par le cadenas suivent le rapport
+-- (réduit : la largeur seule, la hauteur dépliée gardée pour plus tard).
+function M.rescale(host, state, ratio, mini)
+  if not (Util.isFinite(ratio) and ratio > 0) then return end
+  if state.lockSize then state.lockSize = { x = state.lockSize.x * ratio, y = state.lockSize.y * ratio } end
+  if state.fullH then state.fullH = state.fullH * ratio end
+  local a = state.accessor
+  if a == nil then return end
+  local okS, size = call(a, 'size')
+  local sx, sy = okS and size and tonumber(size.x), okS and size and tonumber(size.y)
+  if not (Util.isFinite(sx) and Util.isFinite(sy)) then return end
+  local function r(v) return math.floor(v + 0.5) end
+  call(a, 'resize', host.vec2(r(sx * ratio), mini and sy or r(sy * ratio)))
+end
+
 -- Fermer : la fenêtre est cachée ; la barre d'apps de CSP la rouvre.
 function M.close(state)
   return (call(state.accessor, 'setVisible', false))

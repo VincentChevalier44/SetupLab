@@ -2185,7 +2185,8 @@ local function settingsEditor(host, app, intents, palette)
   section(host, 'Réglages de l\'app (conservés d\'une séance à l\'autre)', 'app_settings', true, function()
     for _, key in ipairs(M.EDITABLE) do
       -- AdvancedIA : réglage affiché seulement s'il est installé (sinon SetupLab reste telle quelle)
-      if key ~= 'language' and not PROPOSAL[key] and (key ~= 'companionUse' or M.companionShown(app)) then
+      if key ~= 'language' and key ~= 'overlayPlaced' and not PROPOSAL[key]
+        and (key ~= 'companionUse' or M.companionShown(app)) then
         settingWidget(host, app, intents, key)
       end
     end

@@ -20,7 +20,7 @@ local ERS_LEGEND = { { 2, 'déployer' }, { 1, 'profil de la voiture' }, { 0, 'r�
 local K = Config.K
 
 -- contexte de l'image en cours (une seule fenêtre dessinée à la fois) et vec2 réutilisés (aucune allocation par image)
-local X = { host = nil, ui = nil, S = nil, c = nil, app = nil, intents = nil, U = nil, ox = 0, oy = 0, loadShown = {} }
+local X = { host = nil, ui = nil, S = nil, c = nil, app = nil, intents = nil, U = nil, ox = 0, oy = 0, s = 1, loadShown = {} }
 local V = nil
 -- Titre d'une carte d'étape : blanc (maquette Racing 26), sauf les mises en garde (palette de src/ui.lua -> jeton du thème,
 -- src/skin.lua) : à faire en ambre, refus en rouge.
@@ -81,10 +81,28 @@ end
 -- texte au pixel ; jamais de taille ni de position fractionnaire (DWrite les dessine floues).
 local function pix(v) return math.floor(v + 0.5) end
 M.pix = pix
+-- Échelle de la fenêtre (méthode responsive v4, 17/12/2026) : la page se dessine en unités virtuelles ; X.s les convertit
+-- en pixels (taille du texte choisie, réduite sous 640 px virtuels ; taille de l'overlay). Positions au pixel, tailles de
+-- police entières, mesures rendues en unités virtuelles.
+local function scrX(x) return pix(X.ox + x * X.s) end
+local function scrY(y) return pix(X.oy + y * X.s) end
+local function fpx(size) return math.max(1, pix(size * X.s)) end
+local function bsize(w, h) return vec(3, math.max(1, pix(w * X.s)), math.max(1, pix(h * X.s))) end
+-- contrôles ImGui natifs (curseurs, saisie) : leur hauteur ne suit pas l'échelle (aucune échelle de police par fenêtre
+-- dans CSP) ; leurs lignes gardent la place de NATIVE_H px réels
+local NATIVE_H = 22
+-- échelle d'une fenêtre de réglages de W px : taille du texte choisie, réduite par pas entiers de 0,05 juste assez pour tenir
+-- 640 px virtuels, jamais sous 0,5
+local function windowScale(W, chosen)
+  local s = Util.clamp(tonumber(chosen) or 1, K.uiTextScaleMin, K.uiTextScaleMax)
+  if W / s < K.uiMinVirtual then s = math.floor(W / K.uiMinVirtual / K.uiScaleStep + 1e-6) * K.uiScaleStep end
+  return math.max(K.uiScaleFloor, s)
+end
+M.windowScale = windowScale
 
 local function measure(role, size, s, wrap)
-  size = pix(size)
-  local wk = (wrap and wrap > 0) and math.floor(wrap) or 0
+  size = fpx(size)
+  local wk = (wrap and wrap > 0) and math.floor(wrap * X.s) or 0
   local bySize = sizes[role]
   if bySize == nil then
     bySize = {}
@@ -101,7 +119,7 @@ local function measure(role, size, s, wrap)
     byWrap[wk] = byText
   end
   local hit = byText[s]
-  if hit then return hit[1], hit[2] end
+  if hit then return hit[1] / X.s, hit[2] / X.s end
   -- génération précédente : les textes stables survivent au vidage (les nombres qui changent à chaque image, non)
   hit = older and lookup(older, role, size, wk, s)
   if hit == nil then
@@ -110,26 +128,24 @@ local function measure(role, size, s, wrap)
   end
   byText[s], wcount = hit, wcount + 1
   if wcount > 4000 then sizes, older, wcount = {}, sizes, 0 end
-  return hit[1], hit[2]
+  return hit[1] / X.s, hit[2] / X.s
 end
 
 local function text(role, size, s, x, y, color)
-  size = pix(size)
-  X.S.call(role, X.ui.dwriteDrawText, s, size, vec(1, pix(X.ox + x), pix(X.oy + y)), color or X.c.light)
+  X.S.call(role, X.ui.dwriteDrawText, s, fpx(size), vec(1, scrX(x), scrY(y)), color or X.c.light)
   return (measure(role, size, s))
 end
 
 -- texte qui revient à la ligne dans la largeur w ; renvoie sa hauteur
 local function textBox(role, size, s, x, y, w, color, dry)
-  size, w = pix(size), math.floor(w)
   local _, h = measure(role, size, s, w)
   if dry then return h end
   local clipped = X.ui.dwriteDrawTextClipped
   if clipped then
     local A = X.ui.Alignment or {}
-    local x1, y1 = pix(X.ox + x), pix(X.oy + y)
-    X.S.call(role, clipped, s, size, vec(1, x1, y1), vec(2, x1 + w, y1 + math.ceil(h) + 2), A.Start or -1,
-      A.Start or -1, true, color or X.c.light)
+    local x1, y1 = scrX(x), scrY(y)
+    X.S.call(role, clipped, s, fpx(size), vec(1, x1, y1), vec(2, x1 + math.floor(w * X.s), y1 + math.ceil(h * X.s) + 2),
+      A.Start or -1, A.Start or -1, true, color or X.c.light)
   else
     text(role, size, s, x, y, color)
   end
@@ -139,9 +155,9 @@ end
 -- texte coupé avec « … » pour tenir dans w (gardé : une recherche par texte et par largeur)
 local cuts, ccount = {}, 0
 local function fitted(role, size, s, w)
-  size = pix(size)
   if measure(role, size, s) <= w then return s end
-  local key = role .. size .. '|' .. math.floor(w)
+  local fs, pw = fpx(size), math.floor(w * X.s)
+  local key = role .. fs .. '|' .. pw
   local byKey = cuts[key]
   if byKey == nil then
     byKey = {}
@@ -149,7 +165,7 @@ local function fitted(role, size, s, w)
   end
   local hit = byKey[s]
   if hit == nil then
-    hit = X.S.fitIn(role, s, size, w)
+    hit = X.S.fitIn(role, s, fs, pw)
     if ccount > 1500 then cuts, ccount = {}, 0 end
     byKey[s], ccount = hit, ccount + 1
   end
@@ -161,19 +177,19 @@ end
 -- ---------------------------------------------------------------------------
 
 local function rect(x1, y1, x2, y2, color)
-  X.ui.drawRectFilled(vec(1, X.ox + x1, X.oy + y1), vec(2, X.ox + x2, X.oy + y2), color, 0)
+  X.ui.drawRectFilled(vec(1, scrX(x1), scrY(y1)), vec(2, scrX(x2), scrY(y2)), color, 0)
 end
 local function panel(x1, y1, x2, y2, color)
-  X.S.panel(X.ox + x1, X.oy + y1, X.ox + x2, X.oy + y2, color or X.c.panel)
+  X.S.panel(scrX(x1), scrY(y1), scrX(x2), scrY(y2), color or X.c.panel, Skin.CUT * X.s)
 end
 local function slanted(x1, y1, x2, y2, slant, color)
-  X.S.slanted(X.ox + x1, X.oy + y1, X.ox + x2, X.oy + y2, slant, color)
+  X.S.slanted(scrX(x1), scrY(y1), scrX(x2), scrY(y2), slant * X.s, color)
 end
 local function dot(x, y, r, color)
-  Util.call(X.ui.drawCircleFilled, vec(1, X.ox + x, X.oy + y), r, color, 16)
+  Util.call(X.ui.drawCircleFilled, vec(1, scrX(x), scrY(y)), r * X.s, color, 16)
 end
 local function line(x1, y1, x2, y2, color, thickness)
-  if not Util.call(X.ui.drawLine, vec(1, X.ox + x1, X.oy + y1), vec(2, X.ox + x2, X.oy + y2), color, thickness or 1) then
+  if not Util.call(X.ui.drawLine, vec(1, scrX(x1), scrY(y1)), vec(2, scrX(x2), scrY(y2)), color, (thickness or 1) * X.s) then
     rect(math.min(x1, x2), math.min(y1, y2), math.max(x1, x2) + (thickness or 1), math.max(y1, y2) + (thickness or 1), color)
   end
 end
@@ -209,8 +225,8 @@ end
 -- align : 'left' (libellé à gauche, bouton principal) ; renvoie vrai au clic
 local function button(label, x, y, w, h, style, size, align, shown)
   local visible, id = Skin.split(label)
-  X.ui.setCursor(vec(1, X.ox + x, X.oy + y))
-  local clicked = X.ui.invisibleButton('###' .. id, vec(3, w, h))
+  X.ui.setCursor(vec(1, scrX(x), scrY(y)))
+  local clicked = X.ui.invisibleButton('###' .. id, bsize(w, h))
   local hot = hovered()
   local c = X.c
   local bg, fg = hot and c.controlHover or c.control, c.light
@@ -238,7 +254,7 @@ local function button(label, x, y, w, h, style, size, align, shown)
     for i = 0, 4 do
       local sx = last - i * 11
       if sx < tx + tw + 6 then break end
-      X.S.quad(X.ox + sx + lean, X.oy + y, X.ox + sx + lean + 4, X.oy + y, X.ox + sx + 4, X.oy + y + h, X.ox + sx, X.oy + y + h,
+      X.S.quad(scrX(sx + lean), scrY(y), scrX(sx + lean + 4), scrY(y), scrX(sx + 4), scrY(y + h), scrX(sx), scrY(y + h),
         c.stripe)
     end
   end
@@ -249,14 +265,14 @@ end
 -- bouton carré à icône (Recommencer, Figer) : icône CSP si elle existe, sinon le libellé court
 local function iconButton(label, icon, short, x, y, w, h)
   local _, id = Skin.split(label)
-  X.ui.setCursor(vec(1, X.ox + x, X.oy + y))
-  local clicked = X.ui.invisibleButton('###' .. id, vec(3, w, h))
+  X.ui.setCursor(vec(1, scrX(x), scrY(y)))
+  local clicked = X.ui.invisibleButton('###' .. id, bsize(w, h))
   local hot = hovered()
   slanted(x, y, x + w, y + h, 9, hot and X.c.controlHover or X.c.control)
   local icons = Util.get(X.ui, 'Icons')
   local glyph = icons and Util.get(icons, icon)
   if glyph and X.ui.drawIcon then
-    X.ui.drawIcon(glyph, vec(1, X.ox + x + w / 2 - 8, X.oy + y + h / 2 - 8), vec(2, X.ox + x + w / 2 + 8, X.oy + y + h / 2 + 8),
+    X.ui.drawIcon(glyph, vec(1, scrX(x + w / 2 - 8), scrY(y + h / 2 - 8)), vec(2, scrX(x + w / 2 + 8), scrY(y + h / 2 + 8)),
       X.c.light)
   else
     local tw, th = measure('button', 12, short)
@@ -386,8 +402,8 @@ local function tabsRow(tabs, x, y, w, narrow, sups)
   for _, it in ipairs(items) do
     local bw = pix(it.tw) + 2 * p + it.sw
     if cx > x and cx + bw > x + w then cx, cy = x, cy + h + 2 end
-    X.ui.setCursor(vec(1, X.ox + cx, X.oy + cy))
-    if X.ui.invisibleButton('###tab_' .. it.id, vec(3, bw, h)) then app.ui.tab = it.id end
+    X.ui.setCursor(vec(1, scrX(cx), scrY(cy)))
+    if X.ui.invisibleButton('###tab_' .. it.id, bsize(bw, h)) then app.ui.tab = it.id end
     local active = app.ui.tab == it.id
     if active then
       slanted(cx, cy, cx + bw, cy + h, Skin.TAB_SLANT + 1, X.c.blue)
@@ -411,9 +427,9 @@ local function switch(x, y, on, withText)
   local w = 34
   local label = L.t(on and 'ACTIF' or 'VEILLE')
   local tw = withText and (measure('section', 12, label) + 7) or 0
-  X.ui.setCursor(vec(1, X.ox + x, X.oy + y))
-  local clicked = X.ui.invisibleButton('###SetupLab actif', vec(3, w + tw, 18))
-  X.ui.drawRectFilled(vec(1, X.ox + x, X.oy + y), vec(2, X.ox + x + w, X.oy + y + 18), on and c.blue or c.switchOff, 9)
+  X.ui.setCursor(vec(1, scrX(x), scrY(y)))
+  local clicked = X.ui.invisibleButton('###SetupLab actif', bsize(w + tw, 18))
+  X.ui.drawRectFilled(vec(1, scrX(x), scrY(y)), vec(2, scrX(x + w), scrY(y + 18)), on and c.blue or c.switchOff, 9 * X.s)
   dot(on and (x + 25) or (x + 9), y + 9, 6, on and c.knobOn or c.grey)
   if withText then text('section', 12, label, x + w + 7, y + 2, on and c.light or c.grey) end
   return clicked
@@ -426,24 +442,24 @@ local function header(tabs, W, narrow)
   local logo = narrow and 34 or 42
   local rowH = narrow and 40 or 48
   -- logo, SETUP/LAB, version
-  Util.call(X.ui.drawImage, 'icon.png', vec(1, X.ox + x0 - 4, X.oy + (rowH - logo) / 2), vec(2, X.ox + x0 - 4 + logo,
-    X.oy + (rowH - logo) / 2 + logo))
+  Util.call(X.ui.drawImage, 'icon.png', vec(1, scrX(x0 - 4), scrY((rowH - logo) / 2)), vec(2, scrX(x0 - 4 + logo),
+    scrY((rowH - logo) / 2 + logo)))
   local wordSize = narrow and 20 or 24
   local x = x0 - 4 + logo + (narrow and 4 or 10)
   local wSetup = measure('display', wordSize, 'SETUP')
   local _, wh = measure('display', wordSize, 'SETUPLAB')
   text('display', wordSize, 'SETUP', x, (rowH - wh) / 2, c.light)
   text('display', wordSize, 'LAB', x + wSetup, (rowH - wh) / 2, c.blue)
-  X.ui.setCursor(vec(1, X.ox + x, X.oy + (rowH - wh) / 2))
-  X.ui.invisibleButton('###brand', vec(3, wSetup + measure('display', wordSize, 'LAB'), wh))
+  X.ui.setCursor(vec(1, scrX(x), scrY((rowH - wh) / 2)))
+  X.ui.invisibleButton('###brand', bsize(wSetup + measure('display', wordSize, 'LAB'), wh))
   tip(Config.appName .. ' ' .. Config.version .. (d and d.car and ('\n' .. L.t('Voiture : ') .. tostring(d.car.id)) or '')
     .. (d and d.trackFiles and ('\n' .. L.t('Circuit : ') .. tostring(d.trackFiles.fullId)) or ''))
   x = x + wSetup + measure('display', wordSize, 'LAB') + 8
   local ver = versionShort()
   local vw, vh = measure('mono', 10, ver)
   local vy = (rowH - vh) / 2 - 1
-  X.ui.drawRectFilled(vec(1, X.ox + x, X.oy + vy - 2), vec(2, X.ox + x + vw + 9, X.oy + vy + vh + 2), c.outline, 0)
-  X.ui.drawRectFilled(vec(1, X.ox + x + 1, X.oy + vy - 1), vec(2, X.ox + x + vw + 8, X.oy + vy + vh + 1), c.bg, 0)
+  X.ui.drawRectFilled(vec(1, scrX(x), scrY(vy - 2)), vec(2, scrX(x + vw + 9), scrY(vy + vh + 2)), c.outline, 0)
+  X.ui.drawRectFilled(vec(1, scrX(x + 1), scrY(vy - 1)), vec(2, scrX(x + vw + 8), scrY(vy + vh + 1)), c.bg, 0)
   text('mono', 10, ver, x + 4, vy, c.grey)
   x = x + vw + 9 + 12
   -- à droite : état, langue, interrupteur
@@ -460,14 +476,14 @@ local function header(tabs, W, narrow)
   local langText = english and 'EN' or 'FR'
   local lw = measure('section', 12, langText) + 14
   local lx = sx - 8 - lw
-  X.ui.setCursor(vec(1, X.ox + lx, X.oy + (rowH - 24) / 2))
-  if X.ui.invisibleButton('###lang_toggle', vec(3, lw, 24)) then
+  X.ui.setCursor(vec(1, scrX(lx), scrY((rowH - 24) / 2)))
+  if X.ui.invisibleButton('###lang_toggle', bsize(lw, 24)) then
     X.intents.setting = { key = 'language', value = english and 'fr' or 'en' }
   end
   local hot = hovered()
-  X.ui.drawRectFilled(vec(1, X.ox + lx, X.oy + (rowH - 24) / 2), vec(2, X.ox + lx + lw, X.oy + (rowH + 24) / 2),
+  X.ui.drawRectFilled(vec(1, scrX(lx), scrY((rowH - 24) / 2)), vec(2, scrX(lx + lw), scrY((rowH + 24) / 2)),
     hot and c.blue or c.langLine, 0)
-  X.ui.drawRectFilled(vec(1, X.ox + lx + 1, X.oy + (rowH - 24) / 2 + 1), vec(2, X.ox + lx + lw - 1, X.oy + (rowH + 24) / 2 - 1),
+  X.ui.drawRectFilled(vec(1, scrX(lx + 1), scrY((rowH - 24) / 2 + 1)), vec(2, scrX(lx + lw - 1), scrY((rowH + 24) / 2 - 1)),
     c.langBg, 0)
   local _, lh = measure('section', 12, langText)
   text('section', 12, langText, lx + 7, (rowH - lh) / 2, c.light)
@@ -870,8 +886,8 @@ local function stepCard(model, kind, x, y, w, wide, dry)
     local lx = stepLabel and (x + pad + lw - sw - measure('label', 11, up(L.t('changer'))) - 8) or (x + pad)
     local ly = stepLabel and (cy - 15) or cy
     lab(s, lx, ly)
-    X.ui.setCursor(vec(1, X.ox + lx + sw + 8, X.oy + ly - 1))
-    if X.ui.invisibleButton('###start_change', vec(3, measure('label', 11, up(L.t('changer'))), 14)) then
+    X.ui.setCursor(vec(1, scrX(lx + sw + 8), scrY(ly - 1)))
+    if X.ui.invisibleButton('###start_change', bsize(measure('label', 11, up(L.t('changer'))), 14)) then
       X.intents.startReset = kind
     end
     lab('changer', lx + sw + 8, ly, hovered() and c.blue or c.light)
@@ -1177,8 +1193,8 @@ local function changesPanel(kind, e, r, x, y, w, dry)
       -- sélecteur Gardé | Refusé (un clic bascule ; même identifiant que le bouton ImGui)
       local tx = px + pw - toggleW + 8
       local half = (toggleW - 8) / 2
-      X.ui.setCursor(vec(1, X.ox + tx, X.oy + cy + 2))
-      local clicked = X.ui.invisibleButton('###effect_' .. kind .. '_' .. e.version .. '_' .. row.key, vec(3, toggleW - 8, 22))
+      X.ui.setCursor(vec(1, scrX(tx), scrY(cy + 2)))
+      local clicked = X.ui.invisibleButton('###effect_' .. kind .. '_' .. e.version .. '_' .. row.key, bsize(toggleW - 8, 22))
       local hot = hovered()
       rect(tx, cy + 2, tx + toggleW - 8, cy + 24, hot and c.rowHover or c.bg)
       if row.keep then rect(tx, cy + 2, tx + half, cy + 24, c.keepBg) else rect(tx + half, cy + 2, tx + 2 * half, cy + 24, c.badBg) end
@@ -1438,7 +1454,7 @@ local function versionsPanel(kind, r, x, y, w, dry)
       local bg = status == 'validée' and c.okBg or (status == nil and c.select or c.tile)
       rect(tx, cy, tx + tw, cy + 44, bg)
       if status == nil or status == 'essai' then
-        X.ui.drawRect(vec(1, X.ox + tx, X.oy + cy), vec(2, X.ox + tx + tw, X.oy + cy + 44), c.blue, 0, 0, 1)
+        X.ui.drawRect(vec(1, scrX(tx), scrY(cy)), vec(2, scrX(tx + tw), scrY(cy + 44)), c.blue, 0, 0, 1)
       end
       local vs = 'v' .. e.version
       local vw = text('display', 22, vs, tx + 10, cy + 11, status == 'écartée' and c.grey or c.light)
@@ -1459,8 +1475,8 @@ local function versionsPanel(kind, r, x, y, w, dry)
   local fx = px + 80
   local inputW = stacked and math.min(200, pw - 80) or math.min(170, pw - 80 - 150)
   if X.ui.inputText then
-    X.ui.setCursor(vec(1, X.ox + fx, X.oy + cy + 1))
-    Util.call(X.ui.setNextItemWidth, inputW)
+    X.ui.setCursor(vec(1, scrX(fx), scrY(cy + 1)))
+    Util.call(X.ui.setNextItemWidth, pix(inputW * X.s))
     local current = app.names and app.names[kind] or ''
     local ok, s, changed = Util.call(X.ui.inputText, 'Nom du setup (facultatif)###name_' .. kind, current, 0x400000)
     if ok and changed and type(s) == 'string' then X.intents.name = { kind = kind, text = s } end
@@ -1636,13 +1652,13 @@ local function picksRow(model, kind, x, y, w, wide, dry)
   for i, item in ipairs(list) do
     local col, row = (i - 1) % cols, math.floor((i - 1) / cols)
     local bx, by = x + col * (each + 8), y + row * (h1 + 8)
-    X.ui.setCursor(vec(1, X.ox + bx, X.oy + by))
-    local clicked = X.ui.invisibleButton('###' .. item.id, vec(3, each, h1))
+    X.ui.setCursor(vec(1, scrX(bx), scrY(by)))
+    local clicked = X.ui.invisibleButton('###' .. item.id, bsize(each, h1))
     local hot = hovered()
     local rec = item.id == 'start_reference'
     panel(bx, by, bx + each, by + h1, rec and c.select or (hot and c.rowHover or c.panel))
     if rec or hot then
-      X.ui.drawRect(vec(1, X.ox + bx, X.oy + by), vec(2, X.ox + bx + each, X.oy + by + h1), rec and c.blue or c.outline, 0, 0, 1)
+      X.ui.drawRect(vec(1, scrX(bx), scrY(by)), vec(2, scrX(bx + each), scrY(by + h1)), rec and c.blue or c.outline, 0, 0, 1)
     end
     local spec = PICK[item.id]
     if rec then
@@ -1891,8 +1907,8 @@ local function lapsRow(px, cy, pw, dry)
   local sx = px + 150
   if button('−###race_laps_minus', sx, cy, 30, 28, nil, 16) and laps > 1 then X.intents.raceLaps = laps - 1 end
   if X.ui.slider then
-    X.ui.setCursor(vec(1, X.ox + sx + 34, X.oy + cy + 2))
-    Util.call(X.ui.setNextItemWidth, 90)
+    X.ui.setCursor(vec(1, scrX(sx + 34), scrY(cy + 2)))
+    Util.call(X.ui.setNextItemWidth, pix(90 * X.s))
     local ok, value, changed = Util.call(X.ui.slider, '###race_laps', laps, 0, K.raceLapsSliderMax, '%.0f', true)
     if ok and changed then
       local n = math.floor((tonumber(value) or 0) + 0.5)
@@ -1990,11 +2006,11 @@ local function raceStartCard(x, y, w, wide, dry)
   end
   for _, ch in ipairs(list) do
     local on = selected and selected.file == ch.file
-    X.ui.setCursor(vec(1, X.ox + px, X.oy + cy))
-    if X.ui.invisibleButton('###race_pick_' .. ch.file, vec(3, pw, rowH)) then app.ui.raceChoice = ch.file end
+    X.ui.setCursor(vec(1, scrX(px), scrY(cy)))
+    if X.ui.invisibleButton('###race_pick_' .. ch.file, bsize(pw, rowH)) then app.ui.raceChoice = ch.file end
     local hot = hovered()
     rect(px, cy, px + pw, cy + rowH, on and c.select or (hot and c.rowHover or c.tile))
-    if on then X.ui.drawRect(vec(1, X.ox + px, X.oy + cy), vec(2, X.ox + px + pw, X.oy + cy + rowH), c.blue, 0, 0, 1) end
+    if on then X.ui.drawRect(vec(1, scrX(px), scrY(cy)), vec(2, scrX(px + pw), scrY(cy + rowH)), c.blue, 0, 0, 1) end
     dot(px + 14, cy + rowH / 2, 5, on and c.blue or c.dim)
     local vw = text('display', 20, 'v' .. tostring(ch.version), px + 28, cy + 9, c.light)
     text('mono', 11, fitted('mono', 11, ch.file, pw - vw - 190), px + 28 + vw + 12, cy + 7, on and c.blueSoft or c.grey)
@@ -2244,9 +2260,9 @@ end
 -- interrupteur d'un réglage de l'app (identifiant : son libellé, comme la case ImGui)
 local function settingSwitch(def, value, x, y)
   local c = X.c
-  X.ui.setCursor(vec(1, X.ox + x, X.oy + y))
-  local clicked = X.ui.invisibleButton('###' .. def.label, vec(3, 34, 18))
-  X.ui.drawRectFilled(vec(1, X.ox + x, X.oy + y), vec(2, X.ox + x + 34, X.oy + y + 18), value and c.blue or c.switchOff, 9)
+  X.ui.setCursor(vec(1, scrX(x), scrY(y)))
+  local clicked = X.ui.invisibleButton('###' .. def.label, bsize(34, 18))
+  X.ui.drawRectFilled(vec(1, scrX(x), scrY(y)), vec(2, scrX(x + 34), scrY(y + 18)), value and c.blue or c.switchOff, 9 * X.s)
   dot(value and (x + 25) or (x + 9), y + 9, 6, value and c.knobOn or c.grey)
   if clicked then X.intents.setting = { key = def.key, value = not value } end
 end
@@ -2271,8 +2287,8 @@ local function settingStepper(def, value, x, y, w)
   end
   if button('−###dec_' .. def.key, x, y, 26, 24, nil, 15) then set((value or 0) - stepV) end
   if X.ui.slider then
-    X.ui.setCursor(vec(1, X.ox + x + 30, X.oy + y))
-    Util.call(X.ui.setNextItemWidth, w - 60)
+    X.ui.setCursor(vec(1, scrX(x + 30), scrY(y)))
+    Util.call(X.ui.setNextItemWidth, pix((w - 60) * X.s))
     local ok, nextValue, changed = Util.call(X.ui.slider, '###' .. def.label, value, def.min, def.max,
       def.kind == 'integer' and '%.0f' or '%.2f', def.kind == 'integer' and true or 1)
     if ok and changed and nextValue ~= value then X.intents.setting = { key = def.key, value = nextValue } end
@@ -2287,11 +2303,11 @@ local function settingRow(key, x, y, w, dry)
   local app, c = X.app, X.c
   local ctrlW = def.kind == 'boolean' and 34 or 190
   local lh = textBox('text', 13, L.t(def.label), 0, 0, w - ctrlW - 16, c.light, true)
-  local h = math.max(26, lh + 6)
+  local h = math.max(26, lh + 6, def.kind == 'boolean' and 0 or (NATIVE_H / X.s + 8))
   if dry then return h end
   textBox('text', 13, L.t(def.label), x, y + 3, w - ctrlW - 16, c.light)
-  X.ui.setCursor(vec(1, X.ox + x, X.oy + y))
-  X.ui.invisibleButton('###row_' .. key, vec(3, w - ctrlW - 16, h))
+  X.ui.setCursor(vec(1, scrX(x), scrY(y)))
+  X.ui.invisibleButton('###row_' .. key, bsize(w - ctrlW - 16, h))
   tip(Config.help[key])
   local value = app.settings[key]
   if def.kind == 'boolean' then
@@ -2660,8 +2676,8 @@ local function setupStatusPanel(x, y, w)
   local h = open and (40 + 22 + (#rows + extra) * 22 + 12) or 40
   panel(x, y, x + w, y + h)
   X.cw = x + w
-  X.ui.setCursor(vec(1, X.ox + x, X.oy + y))
-  if X.ui.invisibleButton('###setup_status_toggle', vec(3, w, 38)) then app.ui.setupStatusOpen = not open end
+  X.ui.setCursor(vec(1, scrX(x), scrY(y)))
+  if X.ui.invisibleButton('###setup_status_toggle', bsize(w, 38)) then app.ui.setupStatusOpen = not open end
   local hot = hovered()
   tip(open and 'Replier le tableau.' or 'Déplier : le statut de chaque réglage du setup, sur piste sèche et mouillée.')
   local ink = hot and c.light or c.soft
@@ -2683,8 +2699,8 @@ local function setupStatusPanel(x, y, w)
   lab('Pluie', c2, ry)
   ry = ry + 22
   local function line(label, status, statusColor, wet, wetColor, tipText, idx)
-    X.ui.setCursor(vec(1, X.ox + x + 14, X.oy + ry))
-    X.ui.invisibleButton('###status_' .. idx, vec(3, w - 28, 20))
+    X.ui.setCursor(vec(1, scrX(x + 14), scrY(ry)))
+    X.ui.invisibleButton('###status_' .. idx, bsize(w - 28, 20))
     tip(tipText)
     text('text', 12, fitted('text', 12, label, c1 - x - 24), x + 14, ry + 2, c.light)
     text('section', 11, up(L.t(status)), c1, ry + 3, statusColor)
@@ -2725,6 +2741,8 @@ local function settingsPage(x, y, w)
   local half = wide and math.floor((w - 8) / 2) or w
   local proposal = { 'refineInstantFirst', 'refineMinLaps', 'refineMinMinutes', 'refineLaps' }
   local compute = { 'optBudgetEvalsQ', 'optBudgetEvalsC' }
+  -- affichage (17/12/2026) : taille du texte de la fenêtre et taille de l'overlay
+  local display = { 'textScale', 'overlayScale' }
   local strategy = { 'perfStab', 'fuelMarginPct', 'fuelQualiLaps', 'drsTrafficPct', 'driverMarginPct', 'compoundChoice',
     'wetAidLevels', 'calibrationAuto', 'updateCheck', 'onlineActive' }
   -- AdvancedIA (1.5.12) : réglage affiché seulement s'il est installé
@@ -2736,11 +2754,14 @@ local function settingsPage(x, y, w)
     local h1 = settingsPanel('Quand SetupLab propose', 'setup en piste', proposal, 0, 0, half, true)
     local h2 = settingsPanel('Calcul', nil, compute, 0, 0, half, true)
     local h3 = settingsPanel('Stratégie', 'gardés d\'une séance à l\'autre', strategy, 0, 0, w - half - 8, true)
+    local h4 = settingsPanel('Affichage', nil, display, 0, 0, half, true)
     settingsPanel('Quand SetupLab propose', 'setup en piste', proposal, x, cy, half)
     settingsPanel('Calcul', nil, compute, x, cy + h1 + 8, half)
     if dur then text('text', 11, fitted('text', 11, dur, half - 28), x + 14, cy + h1 + 8 + h2 - 4, c.grey) end
+    local y4 = cy + h1 + 8 + h2 + (dur and 12 or 0) + 8
+    settingsPanel('Affichage', nil, display, x, y4, half)
     settingsPanel('Stratégie', 'gardés d\'une séance à l\'autre', strategy, x + half + 8, cy, w - half - 8)
-    cy = cy + math.max(h1 + 8 + h2 + (dur and 12 or 0), h3) + 8
+    cy = math.max(y4 + h4, cy + h3) + 8
   else
     cy = cy + settingsPanel('Quand SetupLab propose', 'setup en piste', proposal, x, cy, w) + 8
     cy = cy + settingsPanel('Calcul', nil, compute, x, cy, w) + 8
@@ -2748,6 +2769,7 @@ local function settingsPage(x, y, w)
       text('text', 11, fitted('text', 11, dur, w), x, cy - 4, c.grey)
       cy = cy + 12
     end
+    cy = cy + settingsPanel('Affichage', nil, display, x, cy, w) + 8
     cy = cy + settingsPanel('Stratégie', 'gardés d\'une séance à l\'autre', strategy, x, cy, w) + 8
   end
   local hs = setupStatusPanel(x, cy, w)
@@ -2796,8 +2818,8 @@ local function diagPage(x, y, w)
     local ry = cy + 38
     local nameW = math.min(230, (w - 28) * 0.38)
     for i, entry in ipairs(rows) do
-      X.ui.setCursor(vec(1, X.ox + x + 14, X.oy + ry))
-      X.ui.invisibleButton('###cap_' .. i, vec(3, w - 28, 22))
+      X.ui.setCursor(vec(1, scrX(x + 14), scrY(ry)))
+      X.ui.invisibleButton('###cap_' .. i, bsize(w - 28, 22))
       tip(entry.detail ~= '' and entry.detail or nil)
       text('text', 12, fitted('text', 12, L.t(entry.label), nameW - 8), x + 14, ry + 3, c.light)
       local st = up(L.t(CAP_WORDS[entry.status] or entry.status))
@@ -2880,14 +2902,14 @@ local WHK_TEXT = 'Toutes les applications WHK Racing sont gratuites et le rester
 local function heart(cx, cy, r, color)
   dot(cx - r * 0.5, cy - r * 0.3, r * 0.56, color)
   dot(cx + r * 0.5, cy - r * 0.3, r * 0.56, color)
-  X.S.quad(X.ox + cx - r * 1.04, X.oy + cy - r * 0.15, X.ox + cx + r * 1.04, X.oy + cy - r * 0.15, X.ox + cx, X.oy + cy + r,
-    X.ox + cx, X.oy + cy + r, color)
+  X.S.quad(scrX(cx - r * 1.04), scrY(cy - r * 0.15), scrX(cx + r * 1.04), scrY(cy - r * 0.15), scrX(cx), scrY(cy + r),
+    scrX(cx), scrY(cy + r), color)
 end
 
 -- petit drapeau au trait : mât, puis toile
 local function flag(x, y, color)
   line(x, y, x, y + 14, color, 1.6)
-  X.S.quad(X.ox + x + 1, X.oy + y, X.ox + x + 11, X.oy + y + 2, X.ox + x + 11, X.oy + y + 8, X.ox + x + 1, X.oy + y + 6, color)
+  X.S.quad(scrX(x + 1), scrY(y), scrX(x + 11), scrY(y + 2), scrX(x + 11), scrY(y + 8), scrX(x + 1), scrY(y + 6), color)
 end
 
 local WHK_TILE_H = 38
@@ -2904,7 +2926,7 @@ local function whkPanel(x, y, w)
   local h = 139 + th + 14 + 36 + 8 + 32 + 14 + 16 + 10 + tilesH + 14
   panel(x, y, x + w, y + h)
   -- logo, titre en couleur d'accent, devise
-  Util.call(X.ui.drawImage, 'whk_racing.png', vec(1, X.ox + x + 14, X.oy + y + 14), vec(2, X.ox + x + 14 + 72, X.oy + y + 14 + 72))
+  Util.call(X.ui.drawImage, 'whk_racing.png', vec(1, scrX(x + 14), scrY(y + 14)), vec(2, scrX(x + 14 + 72), scrY(y + 14 + 72)))
   local tx = x + 14 + 72 + 14
   text('display', 28, 'WHK RACING', tx, y + 24, c.blue)
   -- devise sur deux lignes au plus (fenêtre étroite), sous le titre, au-dessus du filet
@@ -2944,8 +2966,8 @@ local function whkPanel(x, y, w)
     local bx, by = x + 14 + col * (tw + 8), cy + row * (WHK_TILE_H + 6)
     local hot = false
     if a.url and not a.current then
-      X.ui.setCursor(vec(1, X.ox + bx, X.oy + by))
-      if X.ui.invisibleButton('###whk_app_' .. a.name, vec(3, tw, WHK_TILE_H)) then X.intents.openURL = a.url end
+      X.ui.setCursor(vec(1, scrX(bx), scrY(by)))
+      if X.ui.invisibleButton('###whk_app_' .. a.name, bsize(tw, WHK_TILE_H)) then X.intents.openURL = a.url end
       hot = hovered()
       tip('Ouvre sa page Overtake dans votre navigateur.')
     end
@@ -2974,7 +2996,7 @@ local function helpPage(x, y, w)
   local th = textBox('text', 13, p1, 0, 0, introW, c.light, true) + 6 + textBox('text', 13, p2, 0, 0, introW, c.soft, true)
   local h = wide and math.max(100, th + 24) or (76 + 12 + th + 24)
   panel(x, cy, x + w, cy + h)
-  Util.call(X.ui.drawImage, 'icon.png', vec(1, X.ox + x + 12, X.oy + cy + 12), vec(2, X.ox + x + 12 + 76, X.oy + cy + 12 + 76))
+  Util.call(X.ui.drawImage, 'icon.png', vec(1, scrX(x + 12), scrY(cy + 12)), vec(2, scrX(x + 12 + 76), scrY(cy + 12 + 76)))
   local tx = x + 12 + 76 + 14
   local ty = wide and (cy + (h - 36) / 2) or (cy + 30)
   local lw = text('display', 34, t1, tx, ty, c.light)
@@ -3067,8 +3089,8 @@ end
 -- bouton à symbole de la barre ; renvoie le clic
 local function barButton(id, kind, x, color, tipText)
   local c = X.c
-  X.ui.setCursor(vec(1, X.ox + x, X.oy + 4))
-  local clicked = X.ui.invisibleButton('###' .. id, vec(3, 26, 22))
+  X.ui.setCursor(vec(1, scrX(x), scrY(4)))
+  local clicked = X.ui.invisibleButton('###' .. id, bsize(26, 22))
   local hot = hovered()
   if hot then rect(x, 4, x + 26, 26, kind == 'close' and c.danger or c.controlHover) end
   glyph(kind, x + 13, hot and (kind == 'close' and c.dangerText or c.light) or color)
@@ -3146,7 +3168,7 @@ local function overlayBar(W, info, win)
   local locked = app.settings.overlayLocked == true
   local mini = app.settings.overlayMini == true
   local found = win.accessor ~= nil
-  X.S.panel(X.ox, X.oy, X.ox + W, X.oy + BAR_H, c.overlayBar, 12)
+  X.S.panel(scrX(0), scrY(0), scrX(W), scrY(BAR_H), c.overlayBar, 12 * X.s)
   rect(0, BAR_H, W, BAR_H + 2, info.edge)
   -- boutons, de droite à gauche
   local bx = W - 6 - 26
@@ -3169,7 +3191,7 @@ local function overlayBar(W, info, win)
   end
   local right = bx - 8
   -- logo, nom, état
-  Util.call(X.ui.drawImage, 'icon.png', vec(1, X.ox + 8, X.oy + 5), vec(2, X.ox + 28, X.oy + 25))
+  Util.call(X.ui.drawImage, 'icon.png', vec(1, scrX(8), scrY(5)), vec(2, scrX(28), scrY(25)))
   local tx = 34
   tx = tx + text('display', 13, 'SETUP', tx, 8, c.light)
   tx = tx + text('display', 13, 'LAB', tx, 8, c.blue) + 10
@@ -3185,8 +3207,8 @@ local function overlayBar(W, info, win)
   -- glisser la barre : déplace l'overlay ; cadenas fermé, la zone retient le clic (rien ne bouge)
   local dx, dy = 0, 0
   if found or locked then
-    X.ui.setCursor(vec(1, X.ox, X.oy))
-    X.ui.invisibleButton('###overlay_drag', vec(3, math.max(1, right), BAR_H))
+    X.ui.setCursor(vec(1, scrX(0), scrY(0)))
+    X.ui.invisibleButton('###overlay_drag', bsize(math.max(1, right), BAR_H))
     if locked then
       tip('Overlay verrouillé : cliquer sur le cadenas pour le déplacer.')
     else
@@ -3376,15 +3398,24 @@ function M.overlay(host, app, U, intents)
   local okS, size = Util.call(ui.windowSize)
   if not (okS and size and Util.isFinite(size.x) and Util.isFinite(size.y)) then return false end
   X.ox, X.oy = 0, 0
-  local W, H = size.x, size.y
+  -- taille de l'overlay (0,5 à 1,5, décision de Vincent du 17/12/2026) : tout suit, texte au pixel entier
+  X.s = Util.clamp(tonumber(app.settings.overlayScale) or 1, K.uiOverlayScaleMin, K.uiOverlayScaleMax)
+  local W, H = size.x / X.s, size.y / X.s
   local c = X.c
   app.ui.overlayWin = app.ui.overlayWin or {}
   local win = app.ui.overlayWin
   Window.find(host, win)
   local locked, mini = app.settings.overlayLocked == true, app.settings.overlayMini == true
+  -- premier placement (triple écran) : une seule fois, jamais chez un joueur existant
+  if app.settings.overlayPlaced ~= true and Window.placeOnce(host, win, app.storeFresh == true) then
+    X.intents.overlayPlaced = true
+  end
+  -- taille changée : la fenêtre suit dans la même proportion (et la taille gardée par le cadenas)
+  if win.scale ~= nil and win.scale ~= X.s then Window.rescale(host, win, X.s / win.scale, mini) end
+  win.scale = X.s
   local info = overlayInfo(app, U)
   -- fond : la barre seule quand l'overlay est réduit
-  if not mini then X.S.panel(0, 0, W, H, c.overlayBg, 12) end
+  if not mini then X.S.panel(scrX(0), scrY(0), scrX(W), scrY(H), c.overlayBg, 12 * X.s) end
   local dx, dy = overlayBar(W, info, win)
   local top = BAR_H + 2
   if not mini and H > top + 20 then
@@ -3397,11 +3428,11 @@ function M.overlay(host, app, U, intents)
     end
     -- cadenas fermé : le corps retient le clic (rien ne déplace l'overlay)
     if locked then
-      X.ui.setCursor(vec(1, X.ox, X.oy + top))
-      X.ui.invisibleButton('###overlay_cover', vec(3, W, H - top))
+      X.ui.setCursor(vec(1, scrX(0), scrY(top)))
+      X.ui.invisibleButton('###overlay_cover', bsize(W, H - top))
     end
   end
-  Window.frame(host, win, { locked = locked, mini = mini, barH = BAR_H, dx = dx, dy = dy })
+  Window.frame(host, win, { locked = locked, mini = mini, barH = pix(BAR_H * X.s), dx = dx, dy = dy })
   return true
 end
 
@@ -3422,9 +3453,11 @@ function M.debug(host, app, U)
   local okS, size = Util.call(ui.windowSize)
   if not (okC and origin and okS and size and Util.isFinite(size.x)) then return false end
   X.ox, X.oy = origin.x, origin.y
-  local W = size.x - 2 * origin.x
+  -- même échelle que la fenêtre principale (taille du texte, plancher sous 640 px virtuels)
+  X.s = windowScale(size.x - 2 * origin.x, app.settings.textScale)
+  local W = (size.x - 2 * origin.x) / X.s
   local c = X.c
-  rect(-origin.x, -origin.y, size.x - origin.x, size.y - origin.y, c.bg)
+  rect(-origin.x / X.s, -origin.y / X.s, (size.x - origin.x) / X.s, (size.y - origin.y) / X.s, c.bg)
   local s, p = app.scheduler.stats, app.perf
   local sw = text('display', 18, 'SETUP', 0, 0, c.light)
   sw = sw + text('display', 18, 'LAB', sw, 0, c.blue)
@@ -3487,8 +3520,8 @@ function M.debug(host, app, U)
     local lx = 70 + measure('section', 11, e.level) + 10 + measure('mono', 11, code) + 10
     local msg = L.t(e.text)
     local lh = math.max(16, textBox('text', 12, msg, lx, cy, W - lx, c.light, true))
-    local y0 = X.oy + cy
-    if top == nil or (y0 + lh >= top and y0 <= bottom) then
+    local y0 = scrY(cy)
+    if top == nil or (y0 + lh * X.s >= top and y0 <= bottom) then
       text('mono', 11, Util.fmt(e.t, 1) .. ' s', 0, cy + 1, c.grey)
       local cx = 70
       cx = cx + text('section', 11, e.level, cx, cy + 1, c[LEVEL_COLORS[e.level] or 'grey']) + 10
@@ -3497,8 +3530,8 @@ function M.debug(host, app, U)
     end
     cy = cy + lh + 4
   end
-  ui.setCursor(vec(1, X.ox, X.oy + cy))
-  ui.dummy(vec(3, W, 1))
+  ui.setCursor(vec(1, scrX(0), scrY(cy)))
+  ui.dummy(bsize(W, 1))
   return true
 end
 
@@ -3524,21 +3557,23 @@ function M.main(host, app, intents, U, tabs)
   local okS, size = Util.call(ui.windowSize)
   if not (okC and origin and okS and size and Util.isFinite(size.x) and Util.isFinite(size.y)) then return false end
   X.ox, X.oy = origin.x, origin.y
-  local W, H = size.x, size.y
+  -- fenêtre en pixels, page en unités virtuelles (échelle X.s)
+  X.s = windowScale(size.x, app.settings.textScale)
+  local W, H = size.x / X.s, size.y / X.s
   X.winW = W
   rect(0, 0, W, H, X.c.bg)
   local narrow = W < K.uiDashWide
   local top = header(tabs, W, narrow)
   -- contenu : fenêtre enfant qui défile sous l'en-tête
   local margin = narrow and 12 or 16
-  ui.setCursor(vec(1, X.ox + margin, X.oy + top + 8))
-  local body = vec(4, W - 2 * margin + 4, math.max(100, H - top - 12))
+  ui.setCursor(vec(1, scrX(margin), scrY(top + 8)))
+  local body = vec(4, pix((W - 2 * margin + 4) * X.s), math.max(100, pix((H - top - 12) * X.s)))
   local function content()
     local okB, at = Util.call(ui.getCursor)
     if not (okB and at) then return end
     X.ox, X.oy = at.x, at.y
     local okW, avail = Util.call(ui.availableSpaceX)
-    local w = (okW and Util.isFinite(avail) and avail or (W - 2 * margin)) - 4
+    local w = ((okW and Util.isFinite(avail)) and (avail / X.s) or (W - 2 * margin)) - 4
     local y = updateRow(0, 0, w)
     if app.inert or app.discoveryState == 'failed' then
       y = y + messageBar(L.t((X.U.statusLine(app))), 0, y, w, app.inert and 'warn' or 'error') + 8
@@ -3553,8 +3588,8 @@ function M.main(host, app, intents, U, tabs)
     end
     local tab = app.ui.tab
     y = y + (PAGES[tab] or PAGES['Tour rapide'])(0, y, w)
-    ui.setCursor(vec(1, X.ox, X.oy + y))
-    ui.dummy(vec(3, w, 1))
+    ui.setCursor(vec(1, scrX(0), scrY(y)))
+    ui.dummy(bsize(w, 1))
   end
   if ui.childWindow then
     ui.childWindow('setuplab_body', body, false, 0, content)
