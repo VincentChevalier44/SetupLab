@@ -1,5 +1,27 @@
 # Changelog
 
+## 1.0.0-beta.2.0.6 — 2026-12-17 — beta 2.0.6: sharp, fully resizable windows
+
+Why this update: even made smaller, the SetupLab windows stayed very large on a 1080p screen, and their text was not always sharp when resized. The window now works like a sharp zoom, the same way in all the free WHK Racing apps. From 1.5.4, click **Update** in the SetupLab window.
+
+Windows:
+
+- Make the SetupLab window narrower and everything shrinks in proportion, with the full two-column layout kept, down to 390 × 390 pixels. A wider window widens the page without making the text larger than the chosen size. The Debug window works the same way.
+- Text and frames are drawn on whole pixels at every size, so the text stays sharp while you resize.
+- The windows open smaller the first time: 663 × 646 for SetupLab, 646 × 476 for Debug, 357 × 196 for the overlay. Windows you have already sized keep their size.
+
+New settings (SETTINGS tab, new Display panel):
+
+- **Window text size**, from 0.5 to 1.5, 0.85 by default: the largest size of the SetupLab and Debug windows' content.
+- **Overlay size**, from 0.5 to 1.5, 0.85 by default: the whole overlay follows (bar, texts, frames), and so does its window, including the size kept by the padlock.
+- The race laps slider, the setup name field and the setting sliders keep their normal size at every scale, with room made for them.
+
+Triple screens:
+
+- On a new install, on a screen wider than 2.5 times its height, the overlay opens once on the middle screen. An overlay you have already placed never moves.
+
+Offline test bench: 526 tests (4 new). Tried in game.
+
 ## 1.0.0-beta.2.0.5 — 2026-12-06 — beta 2.0.5: WHK Racing section in the HELP tab
 
 Why this update: SetupLab is one of the free WHK Racing apps for Assetto Corsa. The HELP tab now ends with a short WHK Racing section, the same in each of these apps, to support their development and find the other apps. From 1.5.4, click **Update** in the SetupLab window.
