@@ -1,4 +1,4 @@
-<p align="center"><img src="https://raw.githubusercontent.com/VincentChevalier44/SetupLab/main/assets/banner.png" alt="SetupLab, race engineering for Assetto Corsa" width="100%"></p>
+<p align="center"><img src="assets/banner-animated.gif" alt="SetupLab, race engineering for Assetto Corsa" width="100%"></p>
 
 # SetupLab — setup generator for Assetto Corsa
 
