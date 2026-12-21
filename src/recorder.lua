@@ -107,7 +107,8 @@ local function startLap(rec, signature, lapCount, now, family)
   rec.lapTimePeak, rec.peakArmed = nil, false
   rec.window.n = 0
   rec.sums = { tyreTemp = { 0, 0, 0, 0 }, pressure = { 0, 0, 0, 0 }, km = { 0, 0, 0, 0 }, count = 0, kmCount = 0,
-    tyreIn = { 0, 0, 0, 0 }, tyreOut = { 0, 0, 0, 0 }, sideCount = 0, water = 0, waterCount = 0,
+    tyreIn = { 0, 0, 0, 0 }, tyreOut = { 0, 0, 0, 0 }, sideCount = 0, water = 0, waterCount = 0, waterWet = 0,
+    bucketWet = 0, bucketDry = 0, absOn = 0, absOff = 0,
     loadSS = { 0, 0, 0, 0 }, loadDof = 0, roughV = 0, roughN = 0, roughWindows = 0,
     ersSamples = 0, ersKjMax = nil, ersChargeFirst = nil, ersChargeLast = nil,
     kmFirst = {}, kmLast = {}, biasMin = math.huge, biasMax = -math.huge, boostMax = 0, fuelMissing = 0, drsOpen = 0,
@@ -265,6 +266,19 @@ local function buildLap(rec, signatureEnd, context, familyEnd)
     end
   end
   if reason == nil and rec.n < K.recorderMinSamples then reason = 'trop peu d\'échantillons' end
+  -- ABS du tour (audit R06) : connu s'il est resté le même ; changé en roulant, signalé (jamais simulé avec un seul état)
+  if s.absOn > 0 and s.absOff > 0 then
+    lap.absChanged = true
+  elseif s.absOn > 0 or s.absOff > 0 then
+    lap.absActive = s.absOn > 0
+  end
+  -- tour de transition météo (audit R05 du 21/12/2026) : compté par AC, jamais pour calibrer ni comparer
+  local share = s.waterCount > 0 and s.waterWet / s.waterCount or nil
+  local edge = K.recorderTransitionShare
+  if (share and share >= edge and share <= 1 - edge) or (s.bucketWet > 0 and s.bucketDry > 0) then
+    lap.transition, lap.wetShare = true, share
+    if reason == nil then reason = M.WEATHER_REASON end
+  end
   if reason == nil and lap.v[1] < K.recorderMinStartSpeed then reason = 'départ arrêté' end
   -- couverture : écarts entre échantillons, et entre la ligne et le premier / dernier échantillon
   local gap = max(rec.maxGap, rec.lastP and toLine(rec.lastP) or 1, rec.n > 0 and toLine(lap.p[1]) or 1)
@@ -486,7 +500,9 @@ M.RACE_INCIDENTS = { ['choc (dégâts)'] = true, ['coupe de piste'] = true, ['t�
 -- ni rythme de course, ni consommation, ni usure (un tour sous neutralisation consomme et use moins).
 M.NEUTRAL_REASON = 'tour neutralisé ou pénalisé (AdvancedIA)'
 
+M.WEATHER_REASON = 'météo changeante pendant le tour (piste qui sèche ou se mouille)'
 M.QUALITY_REASONS = { [M.NEUTRAL_REASON] = true, [M.TRAFFIC_REASON] = true, ['sortie de piste'] = true,
+  [M.WEATHER_REASON] = true,
   ['répartition de freinage modifiée en roulant'] = true, ['mémoire pleine'] = true }
 for reason in pairs(M.RACE_INCIDENTS) do M.QUALITY_REASONS[reason] = true end
 
@@ -742,7 +758,20 @@ function M.update(rec, host, now, signatureFn, context)
   end
   if kmOk then s.kmCount = s.kmCount + 1 end
   if sideOk then s.sideCount = s.sideCount + 1 end
-  if waterOk then s.water, s.waterCount = s.water + water, s.waterCount + 1 end
+  if waterOk then
+    s.water, s.waterCount = s.water + water, s.waterCount + 1
+    if water > K.recorderWetWaterM then s.waterWet = s.waterWet + 1 end
+  end
+  -- ABS du tour (audit R06 du 21/12/2026) : relevé à chaque échantillon, pour simuler le tour avec son propre ABS
+  local absMode = num(car, 'absMode')
+  if absMode then
+    if absMode > 0 then s.absOn = s.absOn + 1 else s.absOff = s.absOff + 1 end
+  end
+  -- état de la piste à chaque échantillon (audit R05) : un changement pendant le tour en fait un tour de transition
+  local cond = context.conditions
+  if cond then
+    if cond.bucket == 'pluie' then s.bucketWet = s.bucketWet + 1 else s.bucketDry = s.bucketDry + 1 end
+  end
   if straight then
     win.n = win.n + 1
     win.v[win.n] = v

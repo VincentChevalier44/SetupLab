@@ -466,6 +466,8 @@ end
 -- fuelQualiLaps, ou K.qualiFuelLaps (sortie, tour lancé, retour) si 0 : le minimum « autorisé » de
 -- setup.ini peut être 0 L, qui ne permet pas de rouler. Marge plus large si la consommation vient
 -- du modèle non calibré plutôt que de la mesure CSP (prudence §0.6 : jamais de panne sèche).
+-- Audit R02 (21/12/2026) : réservoir plein sous la cible, la raison est rendue (4e valeur) : marge réduite si le besoin
+-- brut (tours × consommation) tient encore, impossible sinon, avec les litres manquants.
 function M.qualiFuel(space, settings, perLap, measured)
   local var = space.byKey.fuel
   if var == nil or not Util.isFinite(perLap) or perLap <= 0 then return nil end
@@ -476,7 +478,17 @@ function M.qualiFuel(space, settings, perLap, measured)
     local liters = Space.physical(var, d)
     if liters and liters >= target - 1e-9 then return d, liters, target end
   end
-  return var.rangeHi, Space.physical(var, var.rangeHi), target
+  local tank = Space.physical(var, var.rangeHi)
+  local raw = laps * perLap
+  local note
+  if tank and tank + 1e-9 >= raw then
+    note = 'réservoir plein (' .. Util.fmt(tank, 1) .. ' L) sous la cible de ' .. Util.fmt(target, 1) .. ' L : marge réduite pour '
+      .. laps .. ' tours'
+  elseif tank then
+    note = 'réservoir plein (' .. Util.fmt(tank, 1) .. ' L) : ' .. laps .. ' tours demandent ' .. Util.fmt(raw, 1)
+      .. ' L, il manque ' .. Util.fmt(raw - tank, 1) .. ' L'
+  end
+  return var.rangeHi, tank, target, note
 end
 
 -- Prépare le problème. args : { base, space, track, trackCoarse?, conditions, settings, fuelPerLap?
@@ -747,6 +759,28 @@ end
 
 -- Setup actuel sous la hauteur minimale de la voiture avec ce carburant (MIN_HEIGHT contrôlée au repos par
 -- AC ; relecture J6b, M3) : avertissement, ou nil. Le setup actuel n'est jamais refusé pour autant.
+-- audit R04 (21/12/2026) : le modèle ramène les pressions d'un essieu à leur moyenne ; un écart gauche/droite du setup,
+-- gardé dans le fichier écrit, est signalé avec le résultat (essieu, plus basse, plus haute, moyenne simulée)
+function M.pressureSplit(space, deltas)
+  local out = nil
+  for _, axle in ipairs({ 'F', 'R' }) do
+    local var = space and space.byKey and space.byKey['pressure' .. axle]
+    if var and var.members and #var.members >= 2 then
+      local d = (deltas and deltas[var.key]) or 0
+      local lo, hi = math.huge, -math.huge
+      for _, m in ipairs(var.members) do
+        local v = Space.physicalOf(m, m.current + d * m.step)
+        if Util.isFinite(v) then lo, hi = math.min(lo, v), math.max(hi, v) end
+      end
+      if hi - lo > 0.05 then
+        out = out or {}
+        out[#out + 1] = { axle = axle, lo = lo, hi = hi, mean = Space.physical(var, d) }
+      end
+    end
+  end
+  return out
+end
+
 function M.minHeightWarning(p, fuel)
   if not Util.isFinite(fuel) then return nil end
   for _, var in ipairs(p.vars) do p.deltas[var.key] = 0 end
@@ -820,7 +854,7 @@ function M.runQuali(p, ctx, state)
   if Util.isFinite(args.fuelPerLap) and args.fuelPerLap > 0 and (perLap == nil or args.fuelPerLap >= perLap) then
     perLap, perLapSource = args.fuelPerLap, 'CSP'
   end
-  p.fuelDelta, p.fuelLiters, p.fuelTarget = M.qualiFuel(args.space, args.settings, perLap, perLapSource == 'CSP')
+  p.fuelDelta, p.fuelLiters, p.fuelTarget, p.fuelNote = M.qualiFuel(args.space, args.settings, perLap, perLapSource == 'CSP')
   -- Composé (D18) au carburant de qualification, puis facteurs de l'optimisation.
   state.phase = 'composés'
   p.compound = chooseCompound(p, function() return (evaluateQuali(p, zero, args.track, p.buf, nil, ctx)) end)
@@ -921,10 +955,14 @@ function M.runQuali(p, ctx, state)
       x[i] = 0
       local Jwithout, without = evaluateQuali(p, x, args.track, p.buf, common, ctx)
       local sens = state.sensitivity[i] or {}
-      -- gain affiché : sans la pénalité de boîte (pas un temps au tour)
+      -- audit C04 (21/12/2026) : gain affiché = écart de temps au tour seul (sans ce réglage − proposé) ; le score du choix
+      -- (temps, équilibre et stabilité, hors boîte) reste à part (score) ; sans ce réglage, setup invalide (hauteur
+      -- minimale…) : « nécessaire » (required), jamais un temps infini. Les contributions ne s'additionnent pas.
+      local valid = without ~= nil and Util.isFinite(Jwithout) and proposed ~= nil
       local change = {
         var = var, clicks = chosen[i], from = Space.physical(var, 0), to = Space.physical(var, chosen[i]),
-        contribution = (Jwithout - (p.gearPen or 0)) - (Jp - penChosen), atBound = sens.atBound == true,
+        contribution = valid and (without.time - proposed.time) or 0, required = not valid or nil,
+        score = valid and ((Jwithout - (p.gearPen or 0)) - (Jp - penChosen)) or nil, atBound = sens.atBound == true,
       }
       change.explanation, change.explanationEn = Explain.change(change, { stats = stats, before = metrics(without, var),
         after = after })
@@ -961,11 +999,12 @@ function M.runQuali(p, ctx, state)
     deltas = deltas, changes = changes, chosenJ = state.chosenJ, currentJ = Jc, proposedJ = Jp, drs = drs, ers = ers,
     tyres = M.tyreReport(p, deltas), stats = stats, cornersCurrent = cornersCurrent, cornersProposed = cornersProposed,
     minHeightWarning = M.minHeightWarning(p, p.fuelLiters), absActive = p.conditions.absActive,
+    pressureSplit = M.pressureSplit(args.space, deltas),
     timeCurrent = current and current.time, timeProposed = proposed and proposed.time,
     balanceCurrent = current and current.balanceMean, balanceProposed = proposed and proposed.balanceMean,
     rearLockCurrent = current and current.rearFirstShare, rearLockProposed = proposed and proposed.rearFirstShare,
     fuel = { delta = p.fuelDelta, liters = p.fuelLiters, target = p.fuelTarget, perLap = perLap, source = perLapSource,
-      from = fuelVar and Space.physical(fuelVar, 0) or nil },
+      from = fuelVar and Space.physical(fuelVar, 0) or nil, note = p.fuelNote },
     profileCurrent = currentProfile, profileProposed = proposedProfile,
     evaluations = state.evaluations, budget = args.budget, robustPenalty = state.chosenRobustPenalty,
     refined = state.refined,
@@ -1078,7 +1117,12 @@ local function racePlan(p, lapTime, modelPerLap)
     perLap, source = modelPerLap, 'modèle'
   end
   if perLap and csp and csp > perLap then perLap, source = csp, 'CSP (plancher)' end
-  if perLap then perLap = min(perLap, K.raceMaxFuelPerLap) end
+  -- audit R02 (RB04) : une consommation hors domaine est bornée, et c'est dit (source et avertissement)
+  local bounded = nil
+  if perLap and perLap > K.raceMaxFuelPerLap then
+    bounded = perLap
+    perLap, source = K.raceMaxFuelPerLap, source .. ' bornée'
+  end
   local margin = args.settings.fuelMarginPct / 100 + (source == 'modèle' and K.raceFuelMarginModel or 0)
   local var = args.space.byKey.fuel
   local current = p.setup.fuel
@@ -1094,11 +1138,29 @@ local function racePlan(p, lapTime, modelPerLap)
     free = Util.clamp(floor((liters - safety) / need) - reserveLaps, 1, laps)
     return min(free, cap)
   end
+  -- faisabilité (audit R02 du 21/12/2026) : « réserve » (relais, tour de réserve et litres de sécurité tenus), « réserve
+  -- réduite » (le relais tient, pas toute la réserve), « impossible » (pas même un tour), « indéterminé » (consommation
+  -- ou capacité inconnue) ; litres manquants et tours possibles réservoir plein
+  local fuelState, missing, possible, full = 'indéterminé', nil, nil, nil
+  local function feasibility(capacity, start)
+    if not (perLap and perLap > 0 and Util.isFinite(capacity) and capacity > 0) then return end
+    full = capacity
+    possible = floor(capacity / perLap + 1e-9)
+    local wanted = (stintLaps + reserveLaps) * need + safety
+    if possible < 1 then
+      fuelState, missing = 'impossible', perLap - capacity
+    elseif Util.isFinite(start) and start + 1e-6 < wanted then
+      fuelState, missing = 'réserve réduite', wanted - start
+    else
+      fuelState = 'réserve'
+    end
+  end
   if perLap == nil then
     note = 'consommation inconnue : carburant actuel conservé (rouler un tour pour la mesurer)'
   elseif var == nil then
     if need > 0 and current then stintLaps = stintFrom(current) end
     note = 'carburant non réglable dans le setup : ' .. Util.fmt((laps + reserveLaps) * need + safety, 1) .. ' L nécessaires'
+    feasibility(current, current)
   else
     local tank = Space.physical(var, var.rangeHi)
     if need > 0 and tank and tank > 0 then stintLaps = stintFrom(tank) end
@@ -1108,6 +1170,19 @@ local function racePlan(p, lapTime, modelPerLap)
       note = 'consommation estimée par le modèle : carburant jamais réduit sous l\'actuel (§0.6)'
     end
     fuelDelta, fuelStart = M.fuelDelta(args.space, target)
+    feasibility(tank, fuelStart)
+  end
+  if fuelState == 'impossible' then
+    note = 'relais impossible : réservoir plein ' .. Util.fmt(full, 1) .. ' L pour ' .. Util.fmt(perLap, 2)
+      .. ' L par tour, il manque ' .. Util.fmt(missing, 1) .. ' L pour boucler un tour'
+  elseif fuelState == 'réserve réduite' then
+    note = 'réserve réduite : ' .. Util.fmt(fuelStart, 1) .. ' L au départ, il manque ' .. Util.fmt(missing, 1)
+      .. ' L pour la réserve (' .. reserveLaps .. ' tour et ' .. Util.fmt(safety, 0) .. ' L)'
+      .. (possible and (' ; ' .. possible .. ' tour(s) au plus réservoir plein') or '')
+  end
+  if bounded then
+    note = (note and (note .. ' ; ') or '') .. 'consommation de ' .. Util.fmt(bounded, 1) .. ' L par tour hors du domaine '
+      .. 'du modèle : bornée à ' .. Util.fmt(K.raceMaxFuelPerLap, 0) .. ' L, carburant à vérifier'
   end
   -- raison des arrêts : la règle quand elle en impose plus que le carburant seul
   local stopsBy = 'réservoir'
@@ -1131,6 +1206,7 @@ local function racePlan(p, lapTime, modelPerLap)
     stopsBy = stopsBy,
     lapTime = lapTime, fuelStart = fuelStart, fuelDelta = fuelDelta, fuelPerLap = perLap, fuelSource = source or 'inconnue',
     fuelNote = note, margin = margin, reserveLaps = reserveLaps, safetyLiters = safety,
+    fuelState = fuelState, fuelMissing = missing, fuelLapsPossible = possible, fuelPerLapBounded = bounded,
     kmPerLapF = kmF, kmPerLapR = kmR, kmSource = kmSource,
     trafficFraction = plan.trafficFraction, slipstream = slip, tyreTemp = 'plateau de la courbe de performance (A19)',
     drs = p.drs, rules = rules,
@@ -1304,10 +1380,13 @@ function M.runRace(p, ctx, state)
       x[i] = 0
       local Jwithout = stint(x, ev)
       local sens = state.sensitivity[i] or {}
-      -- gain affiché : temps et pénalités de tenue, sans la pénalité de boîte (pas un temps au tour)
+      -- gain affiché : temps et pénalités de tenue sur les tours échantillonnés du relais, sans la pénalité de boîte (pas
+      -- un temps au tour seul : scoreKind) ; sans ce réglage, relais invalide : « requis » (audit C04)
+      local valid = Util.isFinite(Jwithout) and Util.isFinite(JpSampled)
       local change = {
         var = var, clicks = chosen[i], from = Space.physical(var, 0), to = Space.physical(var, chosen[i]),
-        contribution = (Jwithout - p.gearPen) - (JpSampled - penChosen), atBound = sens.atBound == true,
+        contribution = valid and ((Jwithout - p.gearPen) - (JpSampled - penChosen)) or 0, required = not valid or nil,
+        scoreKind = 'relais', atBound = sens.atBound == true,
       }
       change.explanation, change.explanationEn = Explain.change(change, { stats = raceStats })
       changes[#changes + 1] = change
@@ -1328,7 +1407,7 @@ function M.runRace(p, ctx, state)
   return {
     deltas = deltas, changes = changes, chosenJ = state.chosenJ, currentJ = Jc, proposedJ = Jp, fallback = fallback,
     tyres = M.tyreReport(p, deltas), ers = ers, minHeightWarning = M.minHeightWarning(p, info.fuelStart),
-    absActive = p.conditions.absActive,
+    absActive = p.conditions.absActive, pressureSplit = M.pressureSplit(args.space, deltas),
     timeCurrent = stintCurrent and stintCurrent.mean, timeProposed = stintProposed and stintProposed.mean,
     stintCurrent = stintCurrent, stintProposed = stintProposed, traffic = detail and detail.traffic, race = info,
     profileCurrent = profileCurrent, profileProposed = profileProposed, cornersCurrent = cornersCurrent,

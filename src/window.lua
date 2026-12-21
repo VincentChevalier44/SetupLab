@@ -11,6 +11,9 @@ local M = {}
 M.TITLE = 'SetupLab Overlay'   -- NAME de la fenêtre dans manifest.ini
 M.FULL_H = 196                 -- hauteur rendue en dépliant, faute de mieux (taille du manifest)
 M.RETRY_FRAMES = 120           -- fenêtre introuvable : nouvelle recherche après ces images
+M.MIN_W, M.MIN_H = 140, 15     -- MIN_SIZE de la fenêtre dans manifest.ini : jamais demandé plus petit (audit I02)
+M.FAILS_MAX = 3                -- échecs de suite (position, taille) avant de rechercher l'accès à la fenêtre
+M.RESIZE_TRIES = 2             -- même taille demandée sans effet : la taille acceptée par CSP est gardée
 
 -- appel d'une méthode de l'accès à la fenêtre (un argument au plus), protégé : fonctions C en jeu
 local function call(object, method, arg)
@@ -20,7 +23,15 @@ end
 
 -- Accès à la fenêtre de l'overlay, cherché par son titre (état : table gardée par l'interface) ; nil si absent.
 function M.find(host, state)
-  if state.accessor then return state.accessor end
+  -- accès gardé, revérifié toutes les RETRY_FRAMES images (audit I02 : un accès invalidé par CSP est remplacé)
+  if state.accessor then
+    state.check = (state.check or M.RETRY_FRAMES) - 1
+    if state.check > 0 and (state.fails or 0) < M.FAILS_MAX then return state.accessor end
+    state.check = M.RETRY_FRAMES
+    local okV, valid = call(state.accessor, 'valid')
+    if okV and valid and (state.fails or 0) < M.FAILS_MAX then return state.accessor end
+    state.accessor, state.fails, state.wait = nil, 0, 0
+  end
   state.wait = (state.wait or 0) - 1
   if state.wait > 0 then return nil end
   state.wait = M.RETRY_FRAMES
@@ -46,19 +57,43 @@ function M.frame(host, state, opts)
   if a == nil then return end
   local okP, pos = call(a, 'position')
   local okS, size = call(a, 'size')
-  if not (okP and okS and pos and size) then return end
-  local px, py, sx, sy = tonumber(pos.x), tonumber(pos.y), tonumber(size.x), tonumber(size.y)
-  if not (Util.isFinite(px) and Util.isFinite(py) and Util.isFinite(sx) and Util.isFinite(sy)) then return end
+  local px, py = okP and pos and tonumber(pos.x), okP and pos and tonumber(pos.y)
+  local sx, sy = okS and size and tonumber(size.x), okS and size and tonumber(size.y)
+  if not (Util.isFinite(px) and Util.isFinite(py) and Util.isFinite(sx) and Util.isFinite(sy)) then
+    -- échecs répétés : l'accès est revérifié à la prochaine recherche (M.find)
+    state.fails = (state.fails or 0) + 1
+    return
+  end
+  state.fails = 0
+  -- taille réelle de la fenêtre à cette image (sy change plus bas : hauteur visée au dépliage)
+  local realW, realH = sx, sy
+  -- taille demandée bornée au MIN_SIZE du manifest ; une même demande restée sans effet n'est pas répétée (la taille
+  -- acceptée devient la taille gardée)
+  local function resize(w, h)
+    w, h = math.max(M.MIN_W, w), math.max(M.MIN_H, h)
+    if math.abs(w - realW) <= 0.5 and math.abs(h - realH) <= 0.5 then return end
+    local ask = state.asked
+    if ask and ask.x == w and ask.y == h then
+      ask.n = ask.n + 1
+      if ask.n > M.RESIZE_TRIES then
+        if state.lockSize and not opts.mini then state.lockSize = { x = realW, y = realH } end
+        return
+      end
+    else
+      state.asked = { x = w, y = h, n = 1 }
+    end
+    call(a, 'resize', host.vec2(w, h))
+  end
   -- réduit : la barre seule ; déplié : la hauteur d'avant
   if opts.mini then
     if not state.wasMini and sy > opts.barH + 2 then state.fullH = sy end
     if math.abs(sy - opts.barH) > 1 then
-      call(a, 'resize', host.vec2(sx, opts.barH))
-      sy = opts.barH
+      resize(sx, opts.barH)
+      sy = math.max(M.MIN_H, opts.barH)
     end
   elseif state.wasMini then
     sy = (state.lockSize and state.lockSize.y) or state.fullH or M.FULL_H
-    call(a, 'resize', host.vec2(sx, sy))
+    resize(sx, sy)
   end
   state.wasMini = opts.mini == true
   if opts.locked then
@@ -70,9 +105,9 @@ function M.frame(host, state, opts)
     end
     local ls = state.lockSize
     if ls and not opts.mini and (math.abs(sx - ls.x) > 0.5 or math.abs(sy - ls.y) > 0.5) then
-      call(a, 'resize', host.vec2(ls.x, ls.y))
+      resize(ls.x, ls.y)
     elseif ls and opts.mini and math.abs(sx - ls.x) > 0.5 then
-      call(a, 'resize', host.vec2(ls.x, opts.barH))
+      resize(ls.x, opts.barH)
     end
   else
     state.lockPos, state.lockSize = nil, nil
@@ -120,14 +155,18 @@ end
 function M.rescale(host, state, ratio, mini)
   if not (Util.isFinite(ratio) and ratio > 0) then return end
   local function r(v) return math.floor(v + 0.5) end
-  if state.lockSize then state.lockSize = { x = r(state.lockSize.x * ratio), y = r(state.lockSize.y * ratio) } end
-  if state.fullH then state.fullH = r(state.fullH * ratio) end
+  -- jamais sous le MIN_SIZE du manifest (audit I02 : 150 px à 85 % puis 50 % demandait 88 px à chaque image)
+  if state.lockSize then
+    state.lockSize = { x = math.max(M.MIN_W, r(state.lockSize.x * ratio)), y = math.max(M.MIN_H, r(state.lockSize.y * ratio)) }
+  end
+  if state.fullH then state.fullH = math.max(M.MIN_H, r(state.fullH * ratio)) end
+  state.asked = nil
   local a = state.accessor
   if a == nil then return end
   local okS, size = call(a, 'size')
   local sx, sy = okS and size and tonumber(size.x), okS and size and tonumber(size.y)
   if not (Util.isFinite(sx) and Util.isFinite(sy)) then return end
-  call(a, 'resize', host.vec2(r(sx * ratio), mini and sy or r(sy * ratio)))
+  call(a, 'resize', host.vec2(math.max(M.MIN_W, r(sx * ratio)), math.max(M.MIN_H, mini and sy or r(sy * ratio))))
 end
 
 -- Fermer : la fenêtre est cachée ; la barre d'apps de CSP la rouvre.

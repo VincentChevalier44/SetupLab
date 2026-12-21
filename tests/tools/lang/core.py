@@ -21,7 +21,7 @@ EN = {
     'Budget qualification (évaluations de tour)': 'Qualifying budget (lap evaluations)',
     'Budget course (évaluations de relais)': 'Race budget (stint evaluations)',
     'Marge de carburant en course (%)': 'Race fuel margin (%)',
-    'Carburant en qualification (tours ; 0 = minimum autorisé)': 'Qualifying fuel (laps; 0 = minimum allowed)',
+    'Carburant en qualification (tours ; 0 = automatique, trois tours avec marge)': 'Qualifying fuel (laps; 0 = automatic, three laps with margin)',
     'Performance / Stabilité': 'Performance / Stability',
     'Poids de base : équilibre': 'Base weight: balance',
     'Poids de base : stabilité': 'Base weight: stability',

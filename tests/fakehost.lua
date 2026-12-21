@@ -879,9 +879,18 @@ function F.new(opts)
       return true
     end,
     move = function(from, to, replace)
-      h.fileOpCalls = h.fileOpCalls + 1
+      -- publication d'un fichier écrit sous un nom temporaire (2.0.7, audit F08) : la fin d'une écriture, pas un rangement
+      -- (h.published, journal « save » du nom final ; ni h.moves ni h.fileOpCalls)
+      local publish = from:sub(-4) == '.tmp'
+      if not publish then h.fileOpCalls = h.fileOpCalls + 1 end
       if h.written[from] == nil or ((h.written[to] ~= nil or (opts.existing or {})[to]) and replace ~= true) then return false end
       h.written[to], h.written[from] = h.written[from], nil
+      if publish then
+        h.published = h.published or {}
+        h.published[#h.published + 1] = { from = from, to = to }
+        h.events[#h.events + 1] = { 'save', to }
+        return true
+      end
       h.moves[#h.moves + 1] = { from = from, to = to }
       h.events[#h.events + 1] = { 'move', from, to }
       return true
@@ -1084,6 +1093,8 @@ function F.new(opts)
     h.ui.drawImage = function(src, p1, p2)
       assert(type(src) == 'string' and type(p1) == 'table' and type(p2) == 'table', 'image invalide')
       h.images = (h.images or 0) + 1
+      h.imageNames = h.imageNames or {}
+      h.imageNames[src] = (h.imageNames[src] or 0) + 1
     end
     h.ui.drawIcon = function(icon, p1, p2)
       assert(icon ~= nil and type(p1) == 'table' and type(p2) == 'table', 'icône invalide')

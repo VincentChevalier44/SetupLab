@@ -61,28 +61,37 @@ end
 -- Rejoue la batterie sur le profil d'un tour simulé et resimule avec le masque effectif ; deux passes
 -- (le profil change avec le déploiement). steady (course) : tours rejoués en enchaînant la charge de fin
 -- de tour jusqu'au régime établi (une stratégie qui vide la batterie n'est évaluée qu'une fois vide).
--- Renvoie le résultat, le masque effectif, le bilan et la charge de départ du tour retenu.
+-- Renvoie le résultat, le masque effectif, le bilan et la charge de départ du tour qui a produit ce bilan (audit R03 du
+-- 21/12/2026 : charge de fin = départ − déployé + récupéré sur ce tour-là) ; le bilan dit aussi le nombre de tours rejoués
+-- et si le régime établi est atteint (course).
 local function settle(ctx, mask, soc0, steady)
   local track, n = ctx.track, ctx.track.n
   local effective = {}
   for k = 1, n do effective[k] = mask[k] end
   local result, summary = nil, nil
   local laps = steady and K.ersSteadyLaps or 2
+  local start, replayed, converged = soc0, 0, not steady
   for _ = 1, laps do
     result = Sim.run(track, ctx.eff, ctx.work, { tick = ctx.tick, ersMask = effective })
     local arrays = Ers.arrays(ctx.spec, ctx.eff, track, ctx.work, ctx.arraysWork)
     local out = {}
+    start = soc0
     summary = Ers.replay(n, ctx.start, mask, arrays.pFull, arrays.dt, arrays.rec,
       { capacity = ctx.capacity, maxPerLap = ctx.maxPerLap, soc0 = soc0 }, out)
+    replayed = replayed + 1
     effective = out
     if steady then
       local drift = summary.socEnd - soc0
       soc0 = summary.socEnd
-      if math.abs(drift) <= K.ersSteadyTolerance then break end
+      if math.abs(drift) <= K.ersSteadyTolerance then
+        converged = true
+        break
+      end
     end
   end
+  if summary then summary.lapsReplayed, summary.converged = replayed, converged end
   result = Sim.run(track, ctx.eff, ctx.work, { tick = ctx.tick, ersMask = effective })
-  return result, effective, summary, steady and soc0 or nil
+  return result, effective, summary, start
 end
 
 -- Plan ERS d'un setup. args : { spec (Ers.read), base, setup, conditions, track, mode ('quali' |
@@ -180,14 +189,14 @@ function M.plan(args)
       end
     end
   end
-  local planResult, planEffective, planSummary = settle(ctx, mask, socStart, race)
+  local planResult, planEffective, planSummary, planStart = settle(ctx, mask, socStart, race)
   local useDefault = planResult.time > defaultResult.time
   local plan = {
     timeNone = none.time, timeDefault = defaultResult.time,
     timeOptimized = useDefault and defaultResult.time or planResult.time,
     mask = useDefault and defaultEffective or planEffective,
     summary = useDefault and defaultSummary or planSummary, defaultSummary = defaultSummary,
-    zones = zones, fallbackDefault = useDefault, socStart = useDefault and (defaultStart or soc0) or socStart,
+    zones = zones, fallbackDefault = useDefault, socStart = useDefault and (defaultStart or soc0) or planStart,
     capacity = ctx.capacity, maxPerLap = ctx.maxPerLap, mode = race and 'race' or 'quali',
     defaultProfile = spec.defaultProfile, profileName = spec.profiles[spec.defaultProfile]
       and spec.profiles[spec.defaultProfile].name or nil,

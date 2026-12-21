@@ -100,11 +100,13 @@ for _, lang in ipairs({ 'fr', 'en' }) do
     for _, width in ipairs({ 404, 520, 764 }) do
       h.width = width
       h.tab = 'Aide'
-      h.images = 0
+      h.images, h.imageNames = 0, {}
       frames(h, 2)
       for _, s in ipairs(WORDS[lang]) do T.ok(shown(h, s), width .. ' px : « ' .. s .. ' » affiché') end
       for _, name in ipairs({ 'AdvancedIA', 'SetupLab', 'SpotterEngineer' }) do T.ok(shown(h, name), name) end
       T.ok(h.images >= 2, 'logo de SetupLab et logo WHK Racing dessinés')
+      -- logo officiel du 21/12/2026 sous un nouveau nom (l'ancien icon.png n'est plus distribué)
+      T.ok(h.imageNames['logo.png'] and h.imageNames['whk_racing.png'] and not h.imageNames['icon.png'], 'logo.png et whk_racing.png')
       T.ok(hasId(h, 'whk_patreon') and hasId(h, 'whk_join'), 'les deux boutons Patreon')
       T.ok(hasId(h, 'whk_app_AdvancedIA') and hasId(h, 'whk_app_SpotterEngineer'), 'tuiles avec lien')
       T.ok(not hasId(h, 'whk_app_SetupLab'), 'tuile de SetupLab sans lien')

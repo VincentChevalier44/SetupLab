@@ -195,6 +195,12 @@ function M.step(c, host, wall)
       if okL and type(text) == 'string' and text ~= c.sessionText then
         c.sessionText, c.lastReadText = text, text
         c.session = M.parseSession(text)
+        -- audit L02 : AdvancedIA a réécrit son texte avec un autre dernier tour depuis le changement de séance : l'ancien
+        -- verdict n'est plus en vue, l'exclusion est levée
+        local stale = c.staleLap
+        if stale and c.session and (c.session.lastLapId ~= stale.id or c.session.lastLapClean ~= stale.clean) then
+          c.staleLap = nil
+        end
       elseif not (okL and type(text) == 'string') then
         c.sessionText, c.session = nil, nil
       end
@@ -311,9 +317,20 @@ local function num(v, digits)
   return string.format('%.' .. digits .. 'f', v)
 end
 
+-- Huit octets au plus, sans couper un caractère UTF-8 (audit L04 : « 1234567é » finissait par un octet isolé).
 local function name(v)
   if type(v) ~= 'string' or v == '' then return '-' end
-  return (v:gsub('[;=,%c]', '_'):sub(1, 8))
+  local s = (v:gsub('[;=,%c]', '_'))
+  if #s <= 8 then return s end
+  s = s:sub(1, 8)
+  local i = #s
+  while i > 0 and s:byte(i) >= 0x80 and s:byte(i) < 0xC0 do i = i - 1 end
+  if i > 0 and s:byte(i) >= 0xC0 then
+    local lead = s:byte(i)
+    local need = lead >= 0xF0 and 4 or lead >= 0xE0 and 3 or 2
+    if #s - i + 1 < need then s = s:sub(1, i - 1) end
+  end
+  return s ~= '' and s or '-'
 end
 
 function M.stateText(s)
@@ -335,8 +352,9 @@ end
 function M.publish(c, host, text)
   local key = text:gsub(';stamp=[^;]*', '')
   if key == c.published then return false end
+  -- fonction de CSP : une fonction C (cdata) ou un objet appelable compte aussi (audit L04) ; seule son absence compte
   local store = get(host.ac, 'store')
-  if type(store) ~= 'function' then return false end
+  if store == nil then return false end
   local ok = pcall(store, M.STATE_KEY, text)
   if ok then c.published, c.publishedText = key, text end
   return ok

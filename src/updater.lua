@@ -24,7 +24,6 @@ M.MAX_INFO = 4096
 M.MAX_ZIP = 8 * 1024 * 1024
 M.MAX_ENTRIES = 300
 local MAIN = 'SetupLab.lua'
-local VERSION_PATTERN = '^%d+%.%d+%.%d+[%w%.%-]*$'
 
 -- Appel protégé : une fonction de CSP peut être une fonction C (cdata, pas « function ») ; seule son absence compte.
 local function call(fn, ...)
@@ -33,15 +32,24 @@ local function call(fn, ...)
 end
 
 -- Version « 1.0.0-beta.1.5.3 » : nombres principaux, puis segments de préversion (nombres comparés en nombres).
+-- Formats acceptés (audit MA06 du 21/12/2026) : « 1.0.0 » ou « 1.0.0-x.y.z », segments de préversion non vides, lettres
+-- et chiffres seulement ; « 2.0.6- », « 2.0.6. », « 2.0.6beta » ou « 2.0.6-beta..2 » sont refusés.
 function M.parseVersion(text)
-  if type(text) ~= 'string' then return nil end
+  if type(text) ~= 'string' or #text > 41 then return nil end
   text = text:gsub('^v', '')
-  if not text:match(VERSION_PATTERN) or #text > 40 then return nil end
-  local main, pre = text:match('^([%d%.]+)%-?(.*)$')
+  local main, rest = text:match('^(%d+%.%d+%.%d+)(.*)$')
+  if main == nil then return nil end
   local out = { main = {}, pre = {} }
   for n in main:gmatch('%d+') do out.main[#out.main + 1] = tonumber(n) end
-  if #out.main ~= 3 then return nil end
-  for token in pre:gmatch('[^%.]+') do out.pre[#out.pre + 1] = tonumber(token) or token end
+  if rest ~= '' then
+    if rest:sub(1, 1) ~= '-' then return nil end
+    local pre = rest:sub(2)
+    if pre == '' or pre:sub(-1) == '.' then return nil end
+    for token in (pre .. '.'):gmatch('([^%.]*)%.') do
+      if not token:match('^%w+$') then return nil end
+      out.pre[#out.pre + 1] = tonumber(token) or token
+    end
+  end
   return out
 end
 
@@ -96,9 +104,12 @@ function M.parseInfo(text)
     page = M.PAGE_PREFIX .. 'v' .. version }
 end
 
--- Entrées du zip : toutes dans SetupLab/, aucun chemin absolu ni remontant ; SetupLab.lua et manifest.ini présents ;
--- version du manifeste égale à celle annoncée. Renvoie la liste des fichiers (chemins relatifs), ou nil et la raison.
-function M.checkZip(entries, version, manifest)
+-- Entrées du zip : toutes dans SetupLab/, aucun chemin absolu ni remontant ; SetupLab.lua, manifest.ini et files.txt
+-- présents ; version du manifeste égale à celle annoncée. Audit MA04 (21/12/2026) : la liste files.txt du paquet (listText)
+-- correspond à l'archive, et chaque module chargé par require est dans l'archive (readEntry : contenu d'un fichier de
+-- l'archive) ; sinon les modules de l'app seraient pris pour d'anciens fichiers. Renvoie la liste des fichiers (chemins
+-- relatifs), ou nil et la raison.
+function M.checkZip(entries, version, manifest, listText, readEntry)
   if type(entries) ~= 'table' or #entries == 0 then return nil, 'archive illisible' end
   if #entries > M.MAX_ENTRIES then return nil, 'archive trop grande' end
   local files, seen = {}, {}
@@ -114,7 +125,32 @@ function M.checkZip(entries, version, manifest)
       seen[rel] = true
     end
   end
-  if not (seen[MAIN] and seen['manifest.ini']) then return nil, 'archive incomplète' end
+  if not (seen[MAIN] and seen['manifest.ini'] and seen['files.txt']) then return nil, 'archive incomplète' end
+  if listText ~= nil then
+    if type(listText) ~= 'string' then return nil, 'liste des fichiers du paquet illisible' end
+    local listed = {}
+    for line in listText:gmatch('[^\r\n]+') do
+      local rel = line:match('^%s*(.-)%s*$')
+      if rel ~= '' then
+        if not seen[rel] then return nil, 'archive incomplète (' .. rel .. ' absent)' end
+        listed[rel] = true
+      end
+    end
+    for _, rel in ipairs(files) do
+      if not listed[rel] then return nil, 'fichier hors de la liste du paquet (' .. rel .. ')' end
+    end
+  end
+  if readEntry ~= nil then
+    for _, rel in ipairs(files) do
+      if rel:match('%.lua$') then
+        local text = readEntry(rel)
+        if type(text) ~= 'string' then return nil, 'archive illisible (' .. rel .. ')' end
+        for mod in text:gmatch('require%(%s*[\'"](src/[%w_]+)[\'"]%s*%)') do
+          if not seen[mod .. '.lua'] then return nil, 'archive incomplète (' .. mod .. '.lua absent)' end
+        end
+      end
+    end
+  end
   local v = type(manifest) == 'string' and manifest:match('[\r\n]VERSION=([^\r\n]+)') or nil
   if v == nil and type(manifest) == 'string' then v = manifest:match('^VERSION=([^\r\n]+)') end
   -- espaces en fin de ligne ignorés (relecture du 16/11/2026)
@@ -324,7 +360,12 @@ function M.apply(u, host, paths, current, onDone)
     end
     local okZ, entries = call(io.scanZip, body)
     local okM, manifest = call(io.loadFromZip, body, M.ROOT .. 'manifest.ini')
-    local files, why = M.checkZip(okZ and entries or nil, info.version, okM and manifest or nil)
+    local okF, listText = call(io.loadFromZip, body, M.ROOT .. 'files.txt')
+    local files, why = M.checkZip(okZ and entries or nil, info.version, okM and manifest or nil,
+      okF and listText or false, function(rel)
+        local okE, s = call(io.loadFromZip, body, M.ROOT .. rel)
+        return okE and s or nil
+      end)
     if files == nil then
       finish(false, why)
       return
@@ -350,18 +391,28 @@ function M.apply(u, host, paths, current, onDone)
         local okA, current0 = call(io.load, paths.app .. '/' .. rel)
         if not (okA and current0 == staged) then changed[#changed + 1] = rel end
       end
-      -- la voiture a pu quitter le stand pendant le téléchargement : rien n'est écrit, la mise à jour reste à refaire
-      if paths.canWrite and not paths.canWrite() then
-        finish(false, 'voiture sortie du stand pendant le téléchargement : réessayez au stand, voiture arrêtée')
-        return
+      -- la voiture a pu quitter le stand pendant le téléchargement, ou un replay commencer (audit MA01) : rien n'est écrit,
+      -- la mise à jour reste à refaire
+      if paths.canWrite then
+        local okW, whyW = paths.canWrite()
+        if not okW then
+          finish(false, whyW or 'voiture sortie du stand pendant le téléchargement : réessayez au stand, voiture arrêtée')
+          return
+        end
       end
       call(ac.pauseFilesWatching, true)
       local okR, whyR, mixed = replaceChanged(io, staging, paths.app, changed, function() u.wrote = true end)
       if okR then
+        -- anciens fichiers : retirés, déjà absents ou refusés (audit MA02), comptés à part ; un refus est gardé pour le dire
+        local removed, failed = 0, {}
         for _, rel in ipairs(stale) do
-          if fileExists(io, paths.app .. '/' .. rel) then call(io.recycle, paths.app .. '/' .. rel) end
+          local path = paths.app .. '/' .. rel
+          if fileExists(io, path) then
+            local okC, done = call(io.recycle, path)
+            if okC and done == true and not fileExists(io, path) then removed = removed + 1 else failed[#failed + 1] = rel end
+          end
         end
-        u.stale, u.changed = #stale, #changed
+        u.stale, u.staleFailed, u.changed = removed, failed, #changed
       end
       call(ac.pauseFilesWatching, false)
       if not okR then

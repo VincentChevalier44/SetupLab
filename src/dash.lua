@@ -86,7 +86,8 @@ M.pix = pix
 -- police entières, mesures rendues en unités virtuelles.
 local function scrX(x) return pix(X.ox + x * X.s) end
 local function scrY(y) return pix(X.oy + y * X.s) end
-local function fpx(size) return math.max(1, pix(size * X.s)) end
+-- X.minPx : plancher de la police en pixels réels, posé par l'overlay seul (méthode v5.1, 10 px) ; nil ailleurs
+local function fpx(size) return math.max(X.minPx or 1, pix(size * X.s)) end
 local function bsize(w, h) return vec(3, math.max(1, pix(w * X.s)), math.max(1, pix(h * X.s))) end
 -- contrôles ImGui natifs (curseurs, saisie) : leur hauteur ne suit pas l'échelle (aucune échelle de police par fenêtre
 -- dans CSP) ; leurs lignes gardent la place de NATIVE_H px réels
@@ -141,6 +142,8 @@ end
 
 -- texte qui revient à la ligne dans la largeur w ; renvoie sa hauteur
 local function textBox(role, size, s, x, y, w, color, dry)
+  -- largeur nulle ou négative (fenêtre trop étroite) : rien, jamais un rectangle inversé pour DirectWrite (audit I01)
+  if not (w and w > 0) then return 0 end
   local _, h = measure(role, size, s, w)
   if dry then return h end
   local clipped = X.ui.dwriteDrawTextClipped
@@ -445,7 +448,7 @@ local function header(tabs, W, narrow)
   local logo = narrow and 34 or 42
   local rowH = narrow and 40 or 48
   -- logo, SETUP/LAB, version
-  Util.call(X.ui.drawImage, 'icon.png', vec(1, scrX(x0 - 4), scrY((rowH - logo) / 2)), vec(2, scrX(x0 - 4 + logo),
+  Util.call(X.ui.drawImage, 'logo.png', vec(1, scrX(x0 - 4), scrY((rowH - logo) / 2)), vec(2, scrX(x0 - 4 + logo),
     scrY((rowH - logo) / 2 + logo)))
   local wordSize = narrow and 20 or 24
   local x = x0 - 4 + logo + (narrow and 4 or 10)
@@ -674,6 +677,7 @@ local function changeRows(e, r)
           row.from, row.to = X.U.physicalText(c.var.kind, c.from), X.U.physicalText(c.var.kind, c.to)
           row.gain = c.contribution or 0
           row.pending = c.atBound
+          row.required = c.required
         elseif item.compound then
           row.name = L.t('Composé de pneus')
           row.from, row.to = '', tostring(e.compound and e.compound.name)
@@ -688,7 +692,8 @@ local function changeRows(e, r)
     for _, c in ipairs(r.changes) do
       rows[#rows + 1] = { group = '', name = L.t(c.var and c.var.label or c.label or ''),
         from = c.var and X.U.physicalText(c.var.kind, c.from) or tostring(c.from),
-        to = c.var and X.U.physicalText(c.var.kind, c.to) or tostring(c.to), gain = c.contribution or 0, pending = c.atBound }
+        to = c.var and X.U.physicalText(c.var.kind, c.to) or tostring(c.to), gain = c.contribution or 0, pending = c.atBound,
+        required = c.required }
     end
   end
   return rows
@@ -1181,17 +1186,20 @@ local function changesPanel(kind, e, r, x, y, w, dry)
     local nw = text('text', 12, nameS, px + groupW, cy + 4, ink)
     if tag then text('label', 10, tag, px + groupW + nw + 6, cy + 7, c.warn) end
     local vx = two and (px + groupW) or (px + pw - deltaW - toggleW - vw - 8)
-    text('mono', 11, valueS, vx, vy + 5, row.keep and c.grey or c.dim)
+    -- réglage refusé : gris secondaire (audit I04 : le gris éteint n'avait qu'un contraste de 3:1 sur le panneau)
+    text('mono', 11, valueS, vx, vy + 5, c.grey)
     -- barre de gain et valeur
     local gx = px + pw - deltaW - toggleW
     local gain = row.gain or 0
     -- signé comme partout (négatif : plus rapide), sans le zéro de tête (colonne étroite)
     local gs = (gain >= 0 and '-' or '+') .. Util.fmt(math.abs(gain), 3):gsub('^0', '')
+    -- sans ce réglage, le setup n'est plus valide (audit C04) : pas un temps
+    if row.required then gs = up(L.t('requis')) end
     local gw = measure('mono', 11, gs)
     local barW = math.max(2, (deltaW - gw - 8) * math.abs(gain) / maxGain)
     local gc = (not row.keep) and c.dim or (row.pending and c.warn or (gain >= 0 and c.go or c.danger))
     rect(gx, vy + 10, gx + barW, vy + 14, gc)
-    text('mono', 11, gs, gx + deltaW - gw, vy + 5, gc)
+    text('mono', 11, gs, gx + deltaW - gw, vy + 5, row.keep and gc or c.grey)
     if open then
       -- sélecteur Gardé | Refusé (un clic bascule ; même identifiant que le bouton ImGui)
       local tx = px + pw - toggleW + 8
@@ -1467,7 +1475,8 @@ local function versionsPanel(kind, r, x, y, w, dry)
         or 'À juger'))
       local sc = status == 'validée' and c.go or (status == 'écartée' and c.grey or c.blueSoft)
       text('section', 11, fitted('section', 11, up(L.t(st)), tw - vw - 26), tx + 10 + vw + 10, cy + 9, sc)
-      local pred = X.U.gainText(e.gain or 0)
+      -- version partielle (audit C02) : gain prévu de l'essai complet, marqué « * » (à recalculer)
+      local pred = X.U.gainText(e.gain or 0) .. (e.partial and '*' or '')
       local realS = vm.realGain and X.U.gainText(vm.realGain) or '—'
       local s = pred .. ' / ' .. realS
       text('mono', 11, fitted('mono', 11, s, tw - vw - 26), tx + 10 + vw + 10, cy + 25,
@@ -2848,6 +2857,12 @@ local function diagPage(x, y, w)
     { 'Relancer la découverte', function() X.intents.rediscover = true end },
     { 'Enregistrer une copie du setup actuel', function() X.intents.saveCopy = true end, nil,
       'Test d\'écriture : un nouveau fichier, copie exacte du setup actuel, sans rien modifier ni écraser.' } }
+  -- audit F06 : mémoire d'un format inconnu ou plus récent, gardée intacte ; repartir à vide seulement sur ce clic
+  if app.store and app.store.status == 'incompatible' then
+    actions[#actions + 1] = { 'Repartir d\'une mémoire vide', function() X.intents.storeReset = true end, nil,
+      'La mémoire de SetupLab vient d\'une version plus récente ou est illisible : elle est gardée telle quelle et rien '
+        .. 'n\'est enregistré. Ce bouton la remplace par une mémoire vide ; vos fichiers de setup ne sont pas touchés.' }
+  end
   for _, a in ipairs(actions) do
     local vis = up(L.t(a[1]))
     local bw = measure('button', 13, vis) + 34
@@ -3003,7 +3018,7 @@ local function helpPage(x, y, w)
   local th = textBox('text', 13, p1, 0, 0, introW, c.light, true) + 6 + textBox('text', 13, p2, 0, 0, introW, c.soft, true)
   local h = wide and math.max(100, th + 24) or (76 + 12 + th + 24)
   panel(x, cy, x + w, cy + h)
-  Util.call(X.ui.drawImage, 'icon.png', vec(1, scrX(x + 12), scrY(cy + 12)), vec(2, scrX(x + 12 + 76), scrY(cy + 12 + 76)))
+  Util.call(X.ui.drawImage, 'logo.png', vec(1, scrX(x + 12), scrY(cy + 12)), vec(2, scrX(x + 12 + 76), scrY(cy + 12 + 76)))
   local tx = x + 12 + 76 + 14
   local ty = wide and (cy + (h - 36) / 2) or (cy + 30)
   local lw = text('display', 34, t1, tx, ty, c.light)
@@ -3070,6 +3085,8 @@ end
 
 local OVERLAY_ROWS = 4
 local BAR_H = 30
+-- méthode v5.1 (clause « overlays très petits », 21/12/2026) : largeur de la barre en unités, seuils du corps compact
+local OVERLAY_BAR_W, OVERLAY_COMPACT_W, OVERLAY_COMPACT_H, OVERLAY_COMPACT_S = 190, 330, 105, 0.85
 
 -- symboles de la barre, dessinés au trait (mêmes en jeu et hors jeu, sans dépendre des icônes de CSP) ; cx : milieu
 local function glyph(kind, cx, ink)
@@ -3197,20 +3214,31 @@ local function overlayBar(W, info, win)
     X.intents.overlayPref = { key = 'overlayLocked', value = not locked }
   end
   local right = bx - 8
-  -- logo, nom, état
-  Util.call(X.ui.drawImage, 'icon.png', vec(1, scrX(8), scrY(5)), vec(2, scrX(28), scrY(25)))
-  local tx = 34
-  tx = tx + text('display', 13, 'SETUP', tx, 8, c.light)
-  tx = tx + text('display', 13, 'LAB', tx, 8, c.blue) + 10
-  local summaryW = (mini and info.summary) and (measure('mono', 12, info.summary) + 12) or 0
+  -- textes centrés dans la hauteur de la barre (police au moins 10 px : méthode v5.1)
+  local function mid(role, size, s) return math.max(0, (BAR_H - select(2, measure(role, size, s))) / 2) end
+  -- logo et nom seulement s'ils tiennent avant les boutons (audit I01) ; puis l'état, puis le lieu
+  local summary = (mini and info.summary) and fitted('mono', 12, info.summary, math.max(0, right - 8)) or nil
+  local summaryW = summary and (measure('mono', 12, summary) + 12) or 0
+  local tx = 6
+  local brandW = measure('display', 13, 'SETUP') + measure('display', 13, 'LAB')
+  if 34 + brandW + 10 + summaryW <= right then
+    Util.call(X.ui.drawImage, 'logo.png', vec(1, scrX(8), scrY(5)), vec(2, scrX(28), scrY(25)))
+    tx = 34
+    tx = tx + text('display', 13, 'SETUP', tx, mid('display', 13, 'SETUP'), c.light)
+    tx = tx + text('display', 13, 'LAB', tx, mid('display', 13, 'LAB'), c.blue) + 10
+  end
   local st = up(L.t(info.state or ''))
   local sw = measure('section', 12, st)
-  if tx + sw <= right - summaryW then
-    text('section', 12, st, tx, 9, info.stateColor or c.grey)
+  if st ~= '' and tx + sw <= right - summaryW then
+    text('section', 12, st, tx, mid('section', 12, st), info.stateColor or c.grey)
     tx = tx + sw + 8
-    if info.where and tx + measure('text', 11, info.where) <= right - summaryW then text('text', 11, info.where, tx, 9, c.grey) end
+    if info.where and tx + measure('text', 11, info.where) <= right - summaryW then
+      text('text', 11, info.where, tx, mid('text', 11, info.where), c.grey)
+    end
   end
-  if summaryW > 0 then text('mono', 12, info.summary, right - summaryW + 12, 9, info.summaryColor or c.soft) end
+  if summary and right > 15 then
+    text('mono', 12, summary, right - summaryW + 12, mid('mono', 12, summary), info.summaryColor or c.soft)
+  end
   -- glisser la barre : déplace l'overlay ; cadenas fermé, la zone retient le clic (rien ne bouge)
   local dx, dy = 0, 0
   if found or locked then
@@ -3294,7 +3322,8 @@ local function overlayBody(app, U, info, W, top, H)
     text('display', 18, ms, W - 14 - measure('display', 18, ms), cy - 2, kind == 'race' and c.light or c.best)
   end
   if tBefore then
-    lab('Avant', W - 14 - rightW, cy + 22)
+    -- « Avant » du temps (pas l'essieu : 'Avant' seul se traduit « Front ») : modèle « Avant %s », sans le trou
+    text('label', 11, up((L.f('Avant %s', ''):gsub('%s+$', ''))), W - 14 - rightW, cy + 22, X.c.grey)
     local bs = X.U.lapTime(tBefore)
     text('mono', 11, bs, W - 14 - measure('mono', 11, bs), cy + 22, c.grey)
   end
@@ -3303,10 +3332,10 @@ local function overlayBody(app, U, info, W, top, H)
     local s = up(L.t(gain > 0 and 'Mieux de' or 'Moins bien de')) .. ' ' .. Util.fmt(math.abs(gain), 3) .. ' s'
     text('display', W < 360 and 20 or 26, fitted('display', W < 360 and 20 or 26, s, verdictW), px, cy, gain > 0 and c.go or c.danger)
   elseif gain then
-    text('display', 20, up(L.t('Identique au setup d\'avant')), px, cy + 2, c.grey)
+    text('display', 20, fitted('display', 20, up(L.t('Identique au setup d\'avant')), verdictW), px, cy + 2, c.grey)
   else
-    textBox('text', 12, L.f(kind == 'race' and 'Un tour de course avec %s : verdict sur vos temps.'
-      or 'Un tour propre avec %s : verdict sur vos temps.', name), px, cy + 2, verdictW, c.soft)
+    overlayText(12, L.f(kind == 'race' and 'Un tour de course avec %s : verdict sur vos temps.'
+      or 'Un tour propre avec %s : verdict sur vos temps.', name), px, cy + 2, verdictW, c.soft, math.min(H - 4, cy + 42))
   end
   cy = cy + 44
   -- dernier tour
@@ -3363,6 +3392,37 @@ local function overlayBody(app, U, info, W, top, H)
   end
 end
 
+-- Corps compact (méthode v5.1, clause « overlays très petits », convenue avec AdvancedIA le 21/12/2026) : une colonne,
+-- l'essentiel seulement (écart sur vos tours, meilleur, avant ; ou la version proposée ; ou la phrase), chaque ligne coupée
+-- à la largeur et arrêtée au bas de la fenêtre. Aucune commande de plus ni de moins que le corps complet.
+local function overlayCompact(info, W, top, H)
+  local c = X.c
+  local x, y = 7, top + 4
+  local width = W - 2 * x
+  if width < 25 then return end
+  local function row(role, size, s, color)
+    if not s then return end
+    local v = fitted(role, size, s, width)
+    local _, h = measure(role, size, v)
+    if y + h > H - 3 then return end
+    text(role, size, v, x, y, color)
+    y = y + h + 4
+  end
+  if info.e and info.gain then
+    local same = math.abs(info.gain) < K.lapTimeEps
+    row('mono', 13, same and '= 0.000 s' or X.U.gainText(info.gain), same and c.grey or (info.gain > 0 and c.go or c.danger))
+    if info.tMine then row('mono', 12, X.U.lapTime(info.tMine), info.kind == 'race' and c.light or c.best) end
+    if info.tBefore then row('text', 12, L.f('Avant %s', X.U.lapTime(info.tBefore)), c.grey) end
+  elseif info.pending then
+    row('display', 15, up(L.t(info.state or '')), info.stateColor or c.soft)
+    row('mono', 12, X.U.gainText(info.pending.gain or 0), info.summaryColor or c.soft)
+  else
+    local phrase = info.idle or L.f(info.kind == 'race' and 'Un tour de course avec %s : verdict sur vos temps.'
+      or 'Un tour propre avec %s : verdict sur vos temps.', info.name or '…')
+    overlayText(13, L.t(phrase), x, y, width, c.soft, H - 3)
+  end
+end
+
 -- Version proposée sans setup de SetupLab en piste (départ de votre setup ou du setup par défaut) : l'annonce, en
 -- grand ; ses réglages changés dessous.
 local function overlayPending(app, U, info, W, top, H)
@@ -3406,7 +3466,12 @@ function M.overlay(host, app, U, intents)
   if not (okS and size and Util.isFinite(size.x) and Util.isFinite(size.y)) then return false end
   X.ox, X.oy = 0, 0
   -- taille de l'overlay (0,5 à 1,5, décision de Vincent du 17/12/2026) : tout suit, texte au pixel entier
-  X.s = Util.clamp(tonumber(app.settings.overlayScale) or 0.85, K.uiOverlayScaleMin, K.uiOverlayScaleMax)
+  local s = Util.clamp(tonumber(app.settings.overlayScale) or 0.85, K.uiOverlayScaleMin, K.uiOverlayScaleMax)
+  -- méthode v5.1 (21/12/2026) : la barre a sa propre échelle, celle de la taille choisie tant qu'elle tient (190 unités de
+  -- large, BAR_H de haut), sinon réduite par pas de 0,05 ; texte de l'overlay jamais sous 10 px réels
+  local sb = math.min(s, math.floor(math.min(size.x / OVERLAY_BAR_W, size.y / BAR_H) * 20 + 1e-6) / 20)
+  if sb <= 0 then return true end
+  X.s, X.minPx = s, K.uiOverlayMinPx
   local W, H = size.x / X.s, size.y / X.s
   local c = X.c
   app.ui.overlayWin = app.ui.overlayWin or {}
@@ -3423,10 +3488,15 @@ function M.overlay(host, app, U, intents)
   local info = overlayInfo(app, U)
   -- fond : la barre seule quand l'overlay est réduit
   if not mini then X.S.panel(scrX(0), scrY(0), scrX(W), scrY(H), c.overlayBg, 12 * X.s) end
-  local dx, dy = overlayBar(W, info, win)
-  local top = BAR_H + 2
+  X.s = sb
+  local dx, dy = overlayBar(size.x / sb, info, win)
+  X.s = s
+  local top = (BAR_H + 2) * sb / s
   if not mini and H > top + 20 then
-    if info.e then
+    -- petite fenêtre (moins de 330 unités de large, moins de 105 sous la barre, taille sous 0,85) : corps compact
+    if W < OVERLAY_COMPACT_W or H - top < OVERLAY_COMPACT_H or s < OVERLAY_COMPACT_S then
+      overlayCompact(info, W, top, H)
+    elseif info.e then
       overlayBody(app, U, info, W, top, H)
     elseif info.pending then
       overlayPending(app, U, info, W, top, H)
@@ -3439,7 +3509,8 @@ function M.overlay(host, app, U, intents)
       X.ui.invisibleButton('###overlay_cover', bsize(W, H - top))
     end
   end
-  Window.frame(host, win, { locked = locked, mini = mini, barH = pix(BAR_H * X.s), dx = dx, dy = dy })
+  Window.frame(host, win, { locked = locked, mini = mini, barH = pix(BAR_H * sb), dx = dx, dy = dy })
+  X.minPx = nil
   return true
 end
 
@@ -3452,6 +3523,7 @@ local LEVEL_COLORS = { INFO = 'blueSoft', WARN = 'warn', ERROR = 'danger', DEBUG
 function M.debug(host, app, U)
   local ui = host.ui
   X.host, X.ui, X.S, X.c, X.app, X.intents, X.U = host, ui, ui.skin, ui.skin.colors, app, {}, U
+  X.minPx = nil
   if V == nil or V.host ~= host then
     V = { host = host }
     for i = 1, 4 do V[i] = host.vec2(0, 0) end
@@ -3553,6 +3625,7 @@ local PAGES = {
 function M.main(host, app, intents, U, tabs)
   local ui = host.ui
   X.host, X.ui, X.S, X.c, X.app, X.intents, X.U = host, ui, ui.skin, ui.skin.colors, app, intents, U
+  X.minPx = nil
   if V == nil or V.host ~= host then
     V = { host = host }
     for i = 1, 4 do V[i] = host.vec2(0, 0) end

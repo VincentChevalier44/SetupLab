@@ -1,5 +1,40 @@
 # Changelog
 
+## 1.0.0-beta.2.0.6.1 — 2026-12-21 — beta 2.0.6.1: fixes from a full code audit, new official logo
+
+Why this update: a complete audit of SetupLab (files, game states, model, interface, performance) found cases where a setup could be judged on the wrong laps, a fuel figure could be stale, or a small overlay could draw text over buttons. This version fixes them. Your memory and your setup files stay readable by 2.0.6. From 1.5.4, click **Update** in the SetupLab window.
+
+Setups and files:
+
+- Two setups are "the same" only when every setting matches exactly; a file changed on disk is rewritten before a load, and the Recycle Bin only receives files whose content SetupLab still recognises.
+- Files are now published in one step (written aside, checked, then moved into place): a file changed by another program at the same moment is left as it is.
+- A pending tidy-up is dropped if you change car or track before it runs. Nothing is written, tidied or loaded during a replay, checked again at the last moment.
+- A setup memory written by a newer version is kept untouched and nothing is saved over it; a button in SETTINGS lets you start from an empty memory instead.
+
+Refinement and results:
+
+- Validating only some of the settings of a trial now builds the version from the kept settings; the predicted gain of the full trial is shown separately and marked "*".
+- When the computation finds nothing to change, your current setup is kept and the app says so.
+- A setting that is only there to keep the setup legal (minimum ride height…) is marked "required" instead of showing a lap-time gain; each setting's gain is now the lap time lost without it.
+- A lap where the track dried or got wet during the lap, or where you changed the ABS, is no longer used to calibrate the model.
+- The result says when the qualifying fuel target is above a full tank, and when a race stint cannot be completed or the reserve is reduced.
+- The fuel use and fuel level are read again when a computation starts.
+- When the left and right tyre pressures of an axle differ, the result says the model works with their average and that the difference is kept in the file.
+- The car model now also tracks changes to the car's curves and gear ratios: cars are calibrated again once (model 5).
+
+Overlay and windows:
+
+- Very small overlays switch to a compact one-column view (gain, best lap, before); the bar shrinks to fit, and no overlay text is drawn below 10 pixels. Checked on 2,250 sizes, scales and states in both languages.
+- The overlay window is never asked to go below its minimum size, and a size the game refuses is not requested again every frame.
+- In English, the overlay's lap time before the change reads "Before" (it read "Front"), and composed messages are fully translated.
+- Background work stays within its frame budget: the memory is read in small steps and a waiting computation starts on its own.
+
+Companion apps: the "ready" state follows the latest version only, the shared name is cut without breaking a character, and SetupLab reports itself idle when it pauses.
+
+New official SetupLab logo: window icons, header, overlay bar and HELP tab.
+
+Offline test bench: 609 tests (83 new, including the audit's 72 scenarios); the endurance run (1,000 discoveries, 24 laps, 56 computations) now goes to the end. Checked on the bench only so far: not yet tried in game.
+
 ## 1.0.0-beta.2.0.6 — 2026-12-17 — beta 2.0.6: sharp, fully resizable windows
 
 Why this update: even made smaller, the SetupLab windows stayed very large on a 1080p screen, and their text was not always sharp when resized. The window now works like a sharp zoom, the same way in all the free WHK Racing apps. From 1.5.4, click **Update** in the SetupLab window.
@@ -80,7 +115,7 @@ Your changes kept:
 
 Gearbox:
 
-- Each computed setup is judged on its own top speed (ERS, DRS and the rev limiter included): the top speed is reached in the last gear, without wasting it. This penalty is left out of the per-setting gains shown, which stay lap time only.
+- Each computed setup is judged on its own top speed (ERS, DRS and the rev limiter included): the top speed is reached in the last gear, without wasting it. This penalty is left out of the per-setting gains shown, which stay lap time only (since 2.0.6.1, a setting needed only to keep the setup valid is marked "required" instead of showing a gain).
 
 Laps and companion apps:
 

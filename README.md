@@ -2,7 +2,7 @@
 
 # SetupLab — setup generator for Assetto Corsa
 
-**Version 1.0 — beta 2.0.5** (`1.0.0-beta.2.0.5`) · Lua app for Custom Shaders Patch (free version 0.2.11 or newer) · MIT licence
+**Version 1.0 — beta 2.0.6.1** (`1.0.0-beta.2.0.6.1`) · Lua app for Custom Shaders Patch (free version 0.2.11 or newer) · MIT licence
 
 SetupLab computes, for every car and track, a **qualifying** setup (practice, track day, hotlap, time attack, qualifying) and a **race** setup (full stint). It explains every setting, fits its model to your own laps, and refines the setup while you drive: it proposes a version, you try it in the pits in one click, keep or refuse each of its settings, and validate it.
 
@@ -73,16 +73,16 @@ Every button, tab and setting is described in the [interactive user guide](https
 ## What SetupLab never does
 
 - It never changes the content of a file or the game physics, and never overwrites a setup: each save is a **new file** in the car and track setups folder.
-- It only writes **on your click**: "Car's default setup" (step 1), "Try", "Save", "Validate", "Lock", plus a backup copy of the current setup just before a load, when useful.
+- It only writes **on your click**: "Car's default setup" (step 1), "Try", "Save", "Validate", "Lock", plus a backup copy of the current setup just before a load, when useful. One exception, announced on screen: when you change a SetupLab setup yourself in the setup menu and your real laps are faster with it, your version is saved as a new file, car stopped (a locked reference is never replaced).
 - It never touches your own files. It only tidies files it wrote, intact (recognised by name and content fingerprint), with the car stopped: to the **Windows Recycle Bin** for trial files once loaded, versions you do not keep and redundant backup copies; it **renames** a kept qualifying version to add your best lap. With CSP 0.2.11, the Recycle Bin is not yet available to apps: these files are deleted permanently.
 - The car setup only changes on your explicit request: in the pits (or on the grid before a race start), car stopped, setup menu open, in one click, after a backup copy when useful; only a file written by SetupLab can be loaded. When SetupLab loads a **race** setup this way, the selected quick pit preset also gets its tyre pressures and tyres, so a tyre change is planned at the stop (fuel and repairs are left as you set them).
-- No game or personal data is ever sent over the Internet (GitHub only sees your IP address, as for any web page). The only connection reads, once per AC launch, the latest version number in this repository (`update.txt`; setting **Check for updates at launch** can be unticked); an update is only downloaded on your click, and checked before anything is replaced. No `loadstring` or `dofile`, and no `os.*` except CSP's precise clock (`os.preciseClock`), used to time its computation slices, and `os.date`, read only for the local time in saved file names.
-- Online it works exactly as offline (setting **Active online**, ticked by default: untick it if a league's rules forbid apps). Nothing is sent to the server. It is inactive in replays.
+- No game or personal data is ever sent over the Internet (GitHub only sees your IP address, as for any web page). The only connection reads, once per AC launch, the latest version number in this repository (`update.txt`; setting **Check for updates at launch** can be unticked); an update is only downloaded on your click, and checked before anything is replaced. No `loadstring` or `dofile`, and no `os.*` except CSP's precise clock (`os.preciseClock`), used to time its computation slices, `os.date`, read only for the local time in saved file names, and `os.openURL`, called only when you click a link of the WHK Racing section (HELP tab, car stopped, fixed addresses), unrelated to the update check.
+- Online it works exactly as offline (setting **Active online**, ticked by default: untick it if a league's rules forbid apps). Nothing is sent to the server. In replays it writes, tidies and loads nothing: every file operation checks the replay state again at the last moment.
 - It trusts no data it reads (car files, game state, storage): everything is bounded and validated.
 
 ## Beta status and known limitations
 
-This beta is built and checked on an **offline test bench** (522 tests: models, optimiser, interface, translation, loading, persistence, fuzzing). It has been tried in game, but many cars and tracks have not been seen in game yet. To be confirmed in game:
+This beta is built and checked on an **offline test bench** (more than 600 tests: models, optimiser, interface, translation, loading, persistence, fuzzing). It has been tried in game, but many cars and tracks have not been seen in game yet. To be confirmed in game:
 
 - how closely the simulated lap matches AC (target: lap time within 2 %); until calibration reaches its thresholds, gains are indicative and the app says so;
 - the rain model, which relies on assumptions: your wet laps calibrate it;
@@ -92,6 +92,7 @@ This beta is built and checked on an **offline test bench** (522 tests: models, 
 - the 2.0.0 link with AdvancedIA and SpotterEngineer (optional companion apps by the same author): laps under safety car, VSC, red flag, yellow or with a penalty counted in AC's times only, race rules, the key read by SpotterEngineer; checked on the bench only;
 - the 2.0.4 changes: the setup file rebuilt from the car's settings when CSP's copy is empty (issue #3), and the practice-to-qualifying carry-over in a race weekend; checked on the bench only;
 - the 2.0.5 WHK Racing section at the bottom of the HELP tab (links open your browser on a click, car stopped), checked on the bench only;
+- the 2.0.6.1 fixes from a full code audit (same-setup check, partial validation, fuel and weather checks, compact overlay, window sizes), checked on the bench only;
 - the 1.5.5 race laps entry during the race refinement, the folding setup settings table and the overlay hidden in replays, checked on the bench only. The page layouts, the overlay bar, the local time in file names, the in-game update (from 1.5.3 to 1.5.4 and from 1.5.5 to 1.5.6), the online mode and the race refinement during a race have been tried in game;
 - with cars whose data is packed (`data.acd`): gear ratio files are read through CSP (see the J0 report, DIAGNOSTICS tab); with layout tracks: the layout's own `data` folder (surfaces, DRS zones).
 
@@ -154,7 +155,7 @@ python -I tests/tools/extract_keys.py --missing   # candidate keys with no entry
 
 - only the glue (`SetupLab.lua`) reads CSP globals; modules receive the host as a parameter;
 - the pure core only depends on the pure core;
-- `os` (except `os.preciseClock` and `os.date`, read by the glue only), `load`, `loadstring` and `dofile` are forbidden; the `web` global is read by the glue only and passed to `src/updater.lua` (the packager only allows `web.get` and `web.timeouts` there);
+- `os` (except `os.preciseClock`, `os.date` and `os.openURL`, read by the glue only), `load`, `loadstring` and `dofile` are forbidden; the `web` global is read by the glue only and passed to `src/updater.lua` (the packager only allows `web.get` and `web.timeouts` there);
 - `ac.setSetupSpinnerValue` and `ac.saveCurrentSetup` are forbidden everywhere, `ac.loadSetup` everywhere except in `src/exporter.lua`;
 - no unused local variable, no TODO, lines of at most 140 characters.
 
@@ -163,7 +164,8 @@ python -I tests/tools/extract_keys.py --missing   # candidate keys with no entry
 ```
 SetupLab.lua         CSP glue: injected host, callbacks, safeguards, background tasks, persistence, refinement
 manifest.ini         CSP app manifest
-icon.png
+logo.png             SetupLab logo (windows, header, overlay, HELP tab)
+whk_racing.png       WHK Racing logo (HELP tab)
 src/util.lua         pure core: maths, LUTs, INI, RNG, log, scheduler, dates, file names
 src/config.lua       single schema of the settings, their help, internal constants
 src/i18n.lua         interface language: translation of displayed texts
@@ -191,7 +193,7 @@ src/dash.lua         "Racing 26" page layouts (header, tabs, every page, overlay
 fonts/               Barlow, Barlow Condensed, JetBrains Mono (SIL Open Font License 1.1, licence next to each family)
 docs/                user guide (English and French)
 tests/               offline bench, linter, dictionary, data set generator (never distributed)
-assets/              banner of the README and the releases
+assets/              banner of the README and the releases, 512 px logo (Overtake page)
 update.txt           latest published version, read by the in-game update
 .github/             issue template
 ```

@@ -20,6 +20,15 @@ local M = {}
 local get, call = Util.get, Util.call
 local TM = K.textMax
 
+-- Replay (audit F04 du 21/12/2026) : relu au moment d'agir, pas seulement au contexte relu chaque seconde ; état
+-- illisible = refus. Renvoie la raison de refuser une écriture, un rangement ou un réglage du menu d'arrêt, ou nil.
+function M.replayBlocker(host)
+  local okS, sim = call(get(host.ac, 'getSim'))
+  if not okS or sim == nil then return 'état de la séance illisible' end
+  if get(sim, 'isReplayActive') == true or get(sim, 'isReplayOnlyMode') == true then return 'replay en cours' end
+  return nil
+end
+
 -- Dossier cible : <setups>/<voiture>/<circuit sans disposition>/ (forme des dossiers existants).
 function M.targetFolder(host)
   local ac = host.ac
@@ -49,6 +58,11 @@ end
 function M.writeNew(host, base, text)
   local r = { ok = false }
   local io = host.io
+  local replay = M.replayBlocker(host)
+  if replay then
+    r.reason = replay
+    return r
+  end
   -- io.available (CSP 0.3) : faux ou en erreur, pas d'accès ; absente (CSP 0.2.11, la version gratuite, décision de
   -- Vincent du 22/10/2026 : l'app doit y fonctionner) : écriture tentée, le fichier relu fait foi
   local availableFn = get(io, 'available')
@@ -90,7 +104,12 @@ function M.writeNew(host, base, text)
     r.reason = 'création du dossier impossible : ' .. tostring(dirError)
     return r
   end
-  local okS, saved = call(get(io, 'save'), path, text, true)
+  -- audit F08 (21/12/2026) : écrit d'abord sous un nom temporaire (hors de la liste des setups d'AC), relu, puis publié
+  -- par io.move sans remplacement : un fichier apparu sous le même nom entre-temps n'est jamais écrasé (nom suivant).
+  -- Sans io.move (anciennes versions de CSP) : écriture directe, comme avant.
+  local move = get(io, 'move')
+  local target = move ~= nil and (path .. '.' .. Util.hashString(text) .. '.tmp') or path
+  local okS, saved = call(get(io, 'save'), target, text, true)
   if not okS then
     r.reason = 'io.save : ' .. tostring(saved)
     return r
@@ -99,12 +118,40 @@ function M.writeNew(host, base, text)
     r.reason = 'io.save a refusé l\'écriture'
     return r
   end
-  local okL, back = call(get(io, 'load'), path)
+  local okL, back = call(get(io, 'load'), target)
   if not okL or back ~= text then
     r.reason = 'relecture différente du contenu écrit'
-    -- fichier tronqué (disque plein, antivirus) : à la Corbeille, jamais laissé dans la liste des setups d'AC
-    if okL and type(back) == 'string' then call(get(io, 'recycle'), path) end
+    -- fichier tronqué (disque plein, antivirus) : à la Corbeille, jamais laissé dans la liste des setups d'AC ; un autre
+    -- contenu (écrit par un autre programme ?) reste en place : rien ne prouve qu'il est à SetupLab
+    if okL and type(back) == 'string' and #back < #text and text:sub(1, #back) == back then
+      call(get(io, 'recycle'), target)
+    end
     return r
+  end
+  if move ~= nil then
+    local published = false
+    for _ = 1, K.exportPublishTries do
+      local okM, moved = call(move, target, path, false)
+      if okM and moved == true then
+        published = true
+        break
+      end
+      -- nom pris entre-temps : nom libre suivant
+      local again = M.freeName(host, folder, Util.sanitizeFileName(base))
+      if again == nil or again == name then break end
+      name, path = again, folder .. '/' .. again
+      r.path, r.name = path, name
+    end
+    if not published then
+      call(get(io, 'recycle'), target)
+      r.reason = 'io.move : publication du fichier impossible'
+      return r
+    end
+    local okP, final = call(get(io, 'load'), path)
+    if not (okP and final == text) then
+      r.reason = 'conflit : ' .. name .. ' a été modifié par un autre programme juste après l\'écriture, laissé tel quel'
+      return r
+    end
   end
   call(get(host.ac, 'refreshSetups'))
   r.ok, r.bytes = true, #text
@@ -147,6 +194,8 @@ end
 -- Met à la Corbeille de Windows un fichier écrit par SetupLab, intact (io.recycle ; avant CSP 0.3 : suppression
 -- définitive, SDK). Renvoie { ok, reason }.
 function M.recycleOwn(host, name, hash)
+  local replay = M.replayBlocker(host)
+  if replay then return { ok = false, reason = replay } end
   local path, text = M.ownFile(host, name, hash)
   if path == nil then return { ok = false, reason = text } end
   local okR, done = call(get(host.io, 'recycle'), path)
@@ -158,6 +207,8 @@ end
 -- Renomme un fichier écrit par SetupLab, intact, en base.ini (premier nom libre : jamais d'écrasement), puis
 -- relit le nouveau fichier. Renvoie { ok, name, path, reason }.
 function M.renameOwn(host, name, hash, base)
+  local replay = M.replayBlocker(host)
+  if replay then return { ok = false, reason = replay } end
   local path, text = M.ownFile(host, name, hash)
   if path == nil then return { ok = false, reason = text } end
   local folder = M.targetFolder(host)
@@ -178,6 +229,8 @@ end
 -- (CSP : « seulement depuis le menu de setup ») ou imposé par la session.
 -- written : nom de fichier -> empreinte (Util.hashString) du contenu que SetupLab y a écrit.
 function M.loadBlocker(host, path, expected, written)
+  local replay = M.replayBlocker(host)
+  if replay then return replay end
   local folder, why = M.targetFolder(host)
   if folder == nil then return why end
   local name = type(path) == 'string' and path:sub(1, #folder + 1) == folder .. '/' and path:sub(#folder + 2) or nil
@@ -207,6 +260,8 @@ end
 -- est relu dans le menu. Renvoie { done = { name, kind, value, before, read, checked }, refused = { name, kind, value,
 -- error }, skipped = { name, kind, value }, seen = { 'NOM=type' } }, ou nil et la raison.
 function M.applyPitStrategy(host, values)
+  local replay = M.replayBlocker(host)
+  if replay then return nil, replay end
   local spinners = Util.listOf(call(get(host.ac, 'getPitstopSpinners')))
   if not spinners then return nil, 'menu d\'arrêt illisible' end
   local set = get(host.ac, 'setPitstopSpinnerValue')

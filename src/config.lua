@@ -8,7 +8,7 @@ local M = {}
 M.appName = 'SetupLab'
 -- Première bêta publique (décision de Vincent du 22/10/2026 : « on la présentera comme la version bêta numéro
 -- un, v1.0 ») ; les versions 1.0.0 à 1.7.0 d'avant étaient internes (CHANGELOG.md).
-M.version = '1.0.0-beta.2.0.6'
+M.version = '1.0.0-beta.2.0.6.1'
 M.milestone = 'J0 à J8 (qualification, course, mesure, DRS, ERS, interface, persistance), chargement dans la voiture, affinage, pluie, '
   .. 'activation, mémoire du circuit, validation avant enregistrement, vos temps réels, vos retouches gardées'
 M.schemaVersion = 1   -- version du format de stockage (§13) ; une version plus récente est ignorée
@@ -107,7 +107,7 @@ M.settings = {
   { key = 'optBudgetEvalsC', kind = 'integer', default = 400, min = 20, max = 10000, label = 'Budget course (évaluations de relais)' },
   { key = 'fuelMarginPct', kind = 'number', default = 3, min = 0, max = 20, label = 'Marge de carburant en course (%)' },
   { key = 'fuelQualiLaps', kind = 'number', default = 0, min = 0, max = 5,
-    label = 'Carburant en qualification (tours ; 0 = minimum autorisé)' },
+    label = 'Carburant en qualification (tours ; 0 = automatique, trois tours avec marge)' },
   { key = 'perfStab', kind = 'number', default = 0.6, min = 0, max = 1, label = 'Performance / Stabilité' },
   { key = 'wBal', kind = 'number', default = 1, min = 0, max = 10, label = 'Poids de base : équilibre' },
   { key = 'wStab', kind = 'number', default = 1, min = 0, max = 10, label = 'Poids de base : stabilité' },
@@ -252,6 +252,8 @@ M.K = {
   slowFpsSliceFactor = 0.25,  -- fraction de tranche conservée pendant une chute
   workQuotaFallback = 200,    -- unités de travail par tranche sans horloge précise
   sliceMinMs = 0.25,          -- tranche minimale quand la frame a déjà travaillé (fin de tour) : une unité au moins
+  guardMaxSkips = 15,         -- garde de l'image dépassée : une tranche minimale au moins toutes les 15 images (audit P01)
+  memoryReadsInSlice = 3,     -- références relues au plus dans la tranche du retour de découverte (audit P03)
   -- chargement d'un setup SetupLab dans la voiture (D8 amendé le 20/10/2026, décision de Vincent)
   loadRepeatFrames = 30,      -- chargement en un clic (1.5.3) : le même fichier redemandé dans ces images (double clic)
                               -- ne recharge rien
@@ -278,8 +280,9 @@ M.K = {
   storeMaxString = 120,       -- chaîne stockée au plus (caractères sûrs seulement)
   storeCalTempTol = 10,       -- calibration reprise d'une séance précédente : piste à 10 °C près
   minHeightMargin = 0.001,    -- marge sur MIN_HEIGHT (m) : hauteur statique prévue, pas mesurée
-  modelVersion = 4,           -- version du modèle : une calibration ou une rugosité stockée par une autre est ignorée
-                              -- (4 : 1.5.11, carrossage, ABS, inertie, roulement, portance, pointe des hybrides)
+  modelVersion = 5,           -- version du modèle : une calibration ou une rugosité stockée par une autre est ignorée
+                              -- (4 : 1.5.11, carrossage, ABS, inertie, roulement, portance, pointe des hybrides ;
+                              -- 5 : 2.0.7, courbes et rapports dans l'empreinte de la voiture, audit C06)
   rollingLoadScale = 0.001,   -- résistance au roulement : charge × ROLLING_RESISTANCE_n / 1000 (1.5.11)
   packerGapMin = 0.0005,
   springUnitRatioMin = 0.2,   -- ressort du setup / ressort de suspensions.ini : hors de [0,2 ; 5], unité douteuse (1.5.11)
@@ -311,6 +314,7 @@ M.K = {
   textMax = { error = Util.ERROR_MAX, name = 64, label = 96, units = 24, flag = 16, value = 128, path = 260,
     version = 64, short = 32, status = 160 },
   exportMaxSuffix = 99,       -- suffixes -2…-99 essayés avant de renoncer (jamais d'écrasement)
+  exportPublishTries = 3,     -- publication d'un fichier écrit (io.move sans remplacement) : noms essayés (audit F08)
   fileOpsMax = 64,            -- rangement des fichiers (Corbeille, meilleur tour dans le nom) : opérations en attente
   backupsMax = 64,            -- copies « Avant chargement » de la séance suivies (rangement à la validation)
   validatedMax = 12,         -- versions de qualification validées gardées par voiture et circuit (base de la course)
@@ -453,6 +457,7 @@ M.K = {
   -- réduite juste assez (dernier recours). uiDesignW : fenêtre principale (SIZE de départ à 1×), uiDesignWDebug : Debug.
   uiMinVirtual = 640, uiScaleStep = 0.05, uiScaleFloor = 0.5, uiDesignW = 780, uiDesignWDebug = 760,
   uiTextScaleMin = 0.5, uiTextScaleMax = 1.5, uiOverlayScaleMin = 0.5, uiOverlayScaleMax = 1.5,
+  uiOverlayMinPx = 10,        -- overlay : police jamais sous 10 px réels (méthode v5.1, 21/12/2026)
   uiDashWide = 760,           -- pages Racing 26 : deux colonnes à partir de cette largeur de fenêtre, une en dessous (px ;
                               -- palier commun des apps WHK Racing, 16/12/2026 : 760, fenêtre minimale 640)
   uiNarrow = 420,             -- largeur sous laquelle le tableau des réglages passe à 3 colonnes (px)
@@ -504,7 +509,6 @@ M.K = {
   gearTopMarginQuali = 0.01,  -- dernier rapport au limiteur : vitesse maxi du tour + 1 % au moins (tour rapide)
   gearTopMarginRace = 0.03,   -- + 3 % en course (aspiration)
   gearTopTol = 0.04,          -- fenêtre : jusqu'à 4 % au-delà
-  gearLimiterNear = 0.005,    -- vitesse maxi à 0,5 % du limiteur du dernier rapport : la piste irait plus vite
   gearWindowSec = 0.2,        -- s de pénalité par % hors de la fenêtre
   lapTimeEps = 0.0005,        -- s : deux temps au tour égaux à la milliseconde d'AC près
   raceLapsSliderMax = 150,    -- curseur des tours de la course (au-delà : saisie, jusqu'à K.raceMaxLaps)
@@ -553,6 +557,10 @@ M.K = {
   maxWheelsOutside = 2,       -- plus de 2 roues hors piste : sortie
   exportLapStepM = 5,         -- pas du tour exporté (m)
   recorderMinStartSpeed = 5,  -- premier échantillon plus lent : départ arrêté (m/s)
+  -- tour de transition météo (audit R05 du 21/12/2026) : eau sous les pneus au-delà de 0,1 mm sur une part du tour
+  -- entre 10 et 90 %, ou état de la piste (sec / pluie) changé pendant le tour : chrono d'AC gardé, jamais calibration
+  recorderWetWaterM = 0.0001,
+  recorderTransitionShare = 0.1,
   recorderTimeTolerance = 0.1,  -- écart toléré entre temps officiel et chrono relevé avant la ligne (s)
   recorderTimeFrameMargin = 0.02, -- s ajoutées à la durée de l'image du passage de ligne (tolérance du temps officiel)
   recorderTimeWait = 1,       -- attente maximale d'un temps officiel à jour (s)

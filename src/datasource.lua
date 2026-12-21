@@ -1205,6 +1205,31 @@ function M.fingerprint(car, tick)
       end
     end
   end
+  -- audit C06 (21/12/2026, modèle 5) : courbes (.lut) et rapports (.rto) effectivement lus, dans l'ordre des noms ;
+  -- disponibilité comprise (un fichier devenu illisible change aussi l'empreinte) ; points en ordre croissant (lutNew)
+  local function mix(text) h = (h * 31 + Util.hashString(text)) % Util.HASH_MOD end
+  local names = {}
+  for _, name in ipairs(car.lutOrder or {}) do names[#names + 1] = name end
+  table.sort(names)
+  for _, name in ipairs(names) do
+    local lut = car.luts and car.luts[name]
+    mix('lut:' .. name .. (lut and '' or ':absente'))
+    if lut then
+      for i = 1, lut.n or 0 do
+        mix(string.format('%.9g:%.9g', lut.x[i], lut.y[i]))
+        if i % 256 == 0 then tick() end
+      end
+      tick()
+    end
+  end
+  names = {}
+  for _, name in ipairs(car.ratioOrder or {}) do names[#names + 1] = name end
+  table.sort(names)
+  for _, name in ipairs(names) do
+    local entries = car.ratios and car.ratios[name]
+    mix('rto:' .. name .. (entries and '' or ':absent'))
+    for _, e in ipairs(entries or {}) do mix(tostring(e.label) .. string.format('=%.9g', e.ratio)) end
+  end
   return h
 end
 

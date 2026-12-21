@@ -162,9 +162,9 @@ tests['UP01 versions comparées segment par segment ; update.txt contrôlé'] = 
     'VERSION=' .. NEXT), 'chemin remontant refusé')
   T.no(Updater.checkZip({ 'SetupLab/SetupLab.lua', 'autre/manifest.ini' }, NEXT, 'VERSION=' .. NEXT), 'hors du dossier refusé')
   T.no(Updater.checkZip({ 'SetupLab/SetupLab.lua', 'SetupLab/manifest.ini' }, NEXT, 'VERSION=8.0.0'), 'manifeste différent')
-  local files = Updater.checkZip({ 'SetupLab/', 'SetupLab/SetupLab.lua', 'SetupLab/manifest.ini', 'SetupLab/src/a.lua' }, NEXT,
-    '[ABOUT]\nVERSION=' .. NEXT .. '\n')
-  T.eq(files and #files, 3, 'fichiers de l\'archive')
+  local files = Updater.checkZip({ 'SetupLab/', 'SetupLab/SetupLab.lua', 'SetupLab/manifest.ini', 'SetupLab/src/a.lua',
+    'SetupLab/files.txt' }, NEXT, '[ABOUT]\nVERSION=' .. NEXT .. '\n')
+  T.eq(files and #files, 4, 'fichiers de l\'archive')
   local raw = ''
   for i = 0, 31 do raw = raw .. string.char(i * 7 % 256) end
   T.eq(#Updater.hexOf(raw), 64, 'octets bruts convertis')

@@ -169,15 +169,15 @@ local function realLaps(app, family, bucket)
   return fam[bucket == 'pluie' and (tostring(family) .. '#pluie') or family]
 end
 
--- Temps de référence de vos tours : meilleur tour (tour rapide) ou moyenne (course), ou nil.
+-- Temps de référence de vos tours : meilleur tour (tour rapide) ou moyenne (course), ou nil. Audit C02 (21/12/2026) :
+-- seulement les tours de la version elle-même ; ceux de l'essai complet ne sont jamais prêtés à une version partielle
+-- (des réglages refusés y étaient) : M.trialLaps les donne à part.
 local function versionLaps(app, e)
-  local mine = realLaps(app, e.family, e.bucket)
-  local function none(s) return (s.count or 0) == 0 and (s.raceCount or 0) == 0 end
-  if e.trialFamily and (mine == nil or none(mine)) then
-    local trial = realLaps(app, e.trialFamily, e.bucket)
-    if trial and (not none(trial) or mine == nil) then mine = trial end
-  end
-  return mine
+  return realLaps(app, e.family, e.bucket)
+end
+
+function M.trialLaps(app, e)
+  return e.trialFamily and realLaps(app, e.trialFamily, e.bucket) or nil
 end
 
 -- Tour rapide : votre meilleur tour de la séance tel qu'AC le compte avec ce setup (demandes de Vincent du 09/11/2026 : les
@@ -807,7 +807,7 @@ local function raceLines(host, r, palette)
   ui.textWrapped('Carburant : ' .. Util.fmt(race.fuelFrom, 0) .. ' -> ' .. Util.fmt(race.fuelStart, 0) .. ' L ('
     .. Util.fmt(race.fuelPerLap, 2) .. ' L/tour, source ' .. race.fuelSource .. ', marge ' .. Util.fmt(race.margin * 100, 0) .. ' %'
     .. (race.reserveLaps and (', réserve ' .. race.reserveLaps .. ' tour + ' .. Util.fmt(race.safetyLiters, 0) .. ' L') or '') .. ')')
-  if race.fuelNote then wrapped(host, race.fuelNote, palette.pending) end
+  -- avertissement carburant : avec les alertes du résultat (M.resultNotes, les deux écrans)
   -- règles de course d'AdvancedIA (1.5.12), seulement quand elles s'appliquent
   if race.rules then
     local parts = {}
@@ -924,6 +924,8 @@ local function changesTable(host, kind, r, palette)
     if c.atBound then why = (why and (why .. '\n') or '') .. 'À confirmer : optimum en limite de la plage explorée.' end
     local label = { text = c.var.label, color = c.atBound and palette.pending or nil, tip = why }
     local gain = c.atBound and { text = 'à confirmer', color = palette.pending, tip = 'Optimum en limite de la plage explorée.' }
+      or (c.required and { text = 'requis', color = palette.pending,
+        tip = 'Sans ce réglage, le setup proposé ne serait plus valide (hauteur minimale…) : pas un gain au chrono.' })
       or { text = gainText(c.contribution), color = c.contribution > 0 and palette.available or palette.muted }
     if narrow then
       rows[#rows + 1] = { label, from .. ' › ' .. to .. ' (' .. clicks .. ')', gain }
@@ -1033,6 +1035,17 @@ function M.validationText(v)
   if v.state ~= 'done' then return nil end
   local numbers = 'gain prévu ' .. Util.fmt(v.predicted, 3) .. ' s, mesuré ' .. Util.fmt(v.measured, 3) .. ' s'
   if v.conforming then
+    -- audit C07 (21/12/2026) : sous la tolérance, le signe mesuré est dit ; une tolérance qui couvre le gain et la perte
+    -- ne confirme pas le sens de l'effet
+    local tol = Util.isFinite(v.tolerance) and v.tolerance or 0
+    if Util.isFinite(v.measured) and Util.isFinite(v.predicted) and math.abs(v.predicted) <= tol then
+      return 'Effet non établi : ' .. numbers .. ' (' .. (v.measured >= 0 and 'plus rapide' or 'plus lent') .. ', tolérance de '
+        .. Util.fmt(tol, 2) .. ' s : elle couvre le gain comme la perte)', 'pending'
+    end
+    if Util.isFinite(v.measured) and Util.isFinite(v.predicted) and v.measured * v.predicted < 0 then
+      return 'Conforme au modèle mais de signe opposé : ' .. numbers .. ' (tolérance de ' .. Util.fmt(tol, 2)
+        .. ' s) : effet non établi', 'pending'
+    end
     return 'Validé en jeu : ' .. numbers .. ' (conforme à ' .. Util.fmt(v.tolerance, 2) .. ' s près)', 'available'
   end
   return 'Écart en jeu : ' .. numbers .. ' (au-delà de ' .. Util.fmt(v.tolerance, 2) .. ' s) : recalibrer (onglet Mesure), '
@@ -1172,7 +1185,7 @@ end
 function M.versionModel(app, r, e, kind, suffix)
   local v = 'v' .. e.version
   local m = { v = v, e = e, driven = r.driven == e.version, status = e.status }
-  -- version partielle : vos tours ont été faits avec son essai complet
+  -- version partielle (audit C02) : ses propres tours seulement ; ceux de son essai complet sont dits à part
   local mine, before = versionLaps(app, e), realLaps(app, e.originFamily, e.bucket)
   local tMine, tBefore = realTime(mine, kind), realTime(before, kind)
   m.mine, m.before, m.tMine, m.tBefore = mine, before, tMine, tBefore
@@ -1182,12 +1195,18 @@ function M.versionModel(app, r, e, kind, suffix)
     if tMine and tBefore then
       local diff = tBefore - tMine
       m.realGain = diff
-      line = line .. ' ; gain réel ' .. gainText(diff) .. ' (prévu ' .. gainText(e.gain) .. ')'
+      line = line .. ' ; gain réel ' .. gainText(diff) .. (e.partial
+        and (' (prévu pour l\'essai complet ' .. gainText(e.gain) .. ', à recalculer pour les réglages gardés)')
+        or (' (prévu ' .. gainText(e.gain) .. ')'))
       if lapCount(mine, kind) >= 2 and lapCount(before, kind) >= 2 and math.abs(diff) > K.validateTolAbs then
         m.verdict = diff > 0 and 'faster' or 'slower'
       end
     end
     m.timesLine = line
+  end
+  local trial = e.partial and M.trialLaps(app, e) or nil
+  if trial and realTime(trial, kind) then
+    m.trialLine = 'Avec l\'essai complet (réglages refusés compris) : ' .. realText(trial, kind)
   end
   local kept, total = 0, 0
   for _, g in ipairs(e.groups or {}) do
@@ -1260,6 +1279,7 @@ local function versionBlock(host, app, intents, r, e, palette, suffix, kind)
     return
   end
   local function timesLine()
+    if m.trialLine then small(host, m.trialLine, palette.muted) end
     if m.timesLine == nil then return end
     wrapped(host, m.timesLine, palette[m.verdict == 'slower' and 'unavailable' or (m.verdict == 'faster' and 'available' or 'muted')])
     if m.verdict == 'slower' then
@@ -1411,7 +1431,8 @@ local function refineCard(host, app, intents, kind, palette)
             tip = (e.file or e.note or '') .. '\nTemps simulés par le modèle (calé sur vos tours) : départ '
               .. M.lapTime(e.timeCurrent) .. ', prévu ' .. M.lapTime(e.timeProposed) },
           { text = e.version and realText(mine, kind) or (e.note or '—'), color = tm and palette.text or palette.muted },
-          { text = gainText(e.gain), color = e.gain > 0 and palette.available or palette.muted },
+          { text = gainText(e.gain) .. (e.partial and ' *' or ''), color = e.gain > 0 and palette.available or palette.muted,
+            tip = e.partial and 'Gain prévu pour l\'essai complet : à recalculer pour les seuls réglages gardés' or nil },
           { text = (tm and tb) and gainText(tb - tm) or '—',
             color = (tm and tb) and palette[(tb - tm) > 0 and 'available' or 'unavailable'] or palette.muted },
           { text = e.status == 'écartée' and 'non gardée' or e.status or (e.version and 'à juger' or (e.count and ('×' .. e.count)
@@ -1557,6 +1578,21 @@ function M.resultNotes(kind, bucket, r)
     add('Confiance basse : modèle non calibré (§9). Gains indicatifs, à vérifier en piste.', 'pending', true, 'calibration')
   end
   if r.minHeightWarning then add(r.minHeightWarning, 'unavailable') end
+  -- audit R04 : pressions gauche et droite différentes sur un essieu, simulées à leur moyenne
+  for _, s in ipairs(r.pressureSplit or {}) do
+    add(string.format(s.axle == 'F' and 'Pressions avant gauche et droite différentes (%s / %s psi) : le modèle calcule '
+      .. 'avec leur moyenne (%s psi), l\'écart est gardé dans le fichier ; surveiller la température de chaque pneu.'
+      or 'Pressions arrière gauche et droite différentes (%s / %s psi) : le modèle calcule avec leur moyenne (%s psi), '
+      .. 'l\'écart est gardé dans le fichier ; surveiller la température de chaque pneu.',
+      Util.fmt(s.lo, 1), Util.fmt(s.hi, 1), Util.fmt(s.mean, 1)), 'pending', true, 'pressure')
+  end
+  -- carburant (audit R02 du 21/12/2026) : relais impossible, réserve réduite, réservoir trop petit, consommation bornée
+  local race = kind == 'race' and r.race or nil
+  if race and race.fuelNote then
+    add('Carburant : ' .. race.fuelNote, race.fuelState == 'impossible' and 'unavailable' or 'pending', nil, 'fuel')
+  elseif kind == 'quali' and r.fuel and r.fuel.note then
+    add('Carburant : ' .. r.fuel.note, 'unavailable', nil, 'fuel')
+  end
   if kind == 'quali' and r.absActive == false then
     add('ABS coupé : risque de blocage au freinage pris en compte (H15).', 'pending')
   end
@@ -2935,6 +2971,12 @@ function M.capsSection(host, app, intents, palette)
   nextInline(host, 'Enregistrer une copie du setup actuel')
   if ui.button('Enregistrer une copie du setup actuel') then intents.saveCopy = true end
   tip(host, 'Test d\'écriture : un nouveau fichier, copie exacte du setup actuel, sans rien modifier ni écraser.')
+  -- audit F06 : mémoire d'un format inconnu ou plus récent, gardée intacte ; repartir à vide seulement sur ce clic
+  if app.store and app.store.status == 'incompatible' then
+    if ui.button('Repartir d\'une mémoire vide') then intents.storeReset = true end
+    tip(host, 'La mémoire de SetupLab vient d\'une version plus récente ou est illisible : elle est gardée telle quelle et '
+      .. 'rien n\'est enregistré. Ce bouton la remplace par une mémoire vide ; vos fichiers de setup ne sont pas touchés.')
+  end
   local test = app.writeTest
   if test then
     wrapped(host, test.ok and ('Test d\'écriture réussi : ' .. tostring(test.path))

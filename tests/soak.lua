@@ -24,6 +24,7 @@ return function(iterations)
     end
     completed = completed + 1
     if i == 10 or i == iterations then
+      h.nodes = nil  -- libellés gardés par le faux hôte, hors des données de l'app (audit P06)
       jit.flush()  -- traces compilées : objets du tas, hors des données de l'app
       collectgarbage('collect')
       collectgarbage('collect')
@@ -62,6 +63,7 @@ return function(iterations)
       assert(app.quali.state == 'done', 'calcul : ' .. tostring(app.quali.error))
     end
     if i == 8 or i == qualiRuns then
+      h.nodes = nil  -- libellés gardés par le faux hôte, hors des données de l'app (audit P06)
       jit.flush()  -- traces compilées : objets du tas, hors des données de l'app
       collectgarbage('collect')
       collectgarbage('collect')
@@ -90,7 +92,11 @@ return function(iterations)
   local calibrations = 0
   local lastFinished = app.recorder.finished
   local changedLap = nil
-  while h.car.lapCount < startCount + laps + 1 do
+  -- audit P06 : jusqu'au 24e tour confirmé (avant : sortie au passage de la ligne, une seule mesure, croissance nulle par
+  -- construction), avec une échéance
+  local lapFrameLimit = frames + (laps + 6) * 6000
+  while #lapMemory < 2 do
+    assert(frames < lapFrameLimit, 'tours non confirmés : ' .. tostring(app.recorder.finished))
     h.car.isInPit, h.car.isInPitlane = false, false
     local lap = h.car.lapCount - startCount
     h.car.isLapValid = lap % 6 ~= 3 or (h.driver and h.driver.p or 0) < 0.5
@@ -111,6 +117,7 @@ return function(iterations)
       if app.calibration and app.calibration.state == 'running' then calibrations = calibrations + 1 end
       -- mesures à nombre de meilleurs tours conservés égal (setups S1 et S2 dès le 8e tour)
       if lastFinished == 12 or lastFinished == laps then
+        h.nodes = nil  -- libellés gardés par le faux hôte, hors des données de l'app (audit P06)
         jit.flush()  -- traces compilées : objets du tas, hors des données de l'app
         collectgarbage('collect')
         collectgarbage('collect')
@@ -120,14 +127,26 @@ return function(iterations)
   end
   assert(app.perf.errors == 0, 'erreurs : ' .. app.perf.errors)
   assert(h.writeCalls == 0, 'aucune écriture pendant l\'enregistrement')
+  assert(#lapMemory == 2, 'mesures des tours : ' .. #lapMemory)
   local lapGrowthKb = lapMemory[#lapMemory] - lapMemory[1]
   assert(lapGrowthKb < 64, 'croissance mémoire (tours) ' .. lapGrowthKb .. ' Kio')
   assert(calibrations > 0, 'calibrations automatiques')
   -- calculs course enchaînés (J6), un sur quatre annulé en cours ; relance de la découverte d'abord
   -- (le setup a changé pendant la phase précédente)
+  -- au stand, voiture arrêtée, comme un pilote : la découverte relancée en roulant ne donne pas de rapport (déjà le cas en
+  -- 2.0.6 ; jamais atteint avant l'audit P06, l'endurance s'arrêtait plus tôt)
+  h.car.isInPit, h.car.isInPitlane, h.car.speedMs = true, true, 0
+  h.driver = nil
   h.click = 'Relancer la découverte'
   frame()
-  while app.discoveryState ~= 'done' do frame() end
+  -- découverte puis rapport J0 (fait après la découverte, en tâche de fond) : le calcul l'attend
+  local rediscoverLimit = frames + 20000
+  while app.discoveryState ~= 'done' or app.report == nil do
+    frame()
+    assert(frames < rediscoverLimit, 'découverte au stand sans rapport')
+  end
+  -- garde de course (1.5, 26/10/2026, plus récente que ce scénario) : référence de qualification validée et nombre de tours
+  Fake.raceReady(h, app, 10)
   app.settings.optBudgetEvalsC, app.settings.raceLaps = 30, 10
   local raceRuns, raceCancelled, raceMemory = 16, 0, {}
   local raceStarted = PY.clock()
@@ -146,6 +165,7 @@ return function(iterations)
       assert(app.race.state == 'done', 'calcul course : ' .. tostring(app.race.error))
     end
     if i == 4 or i == raceRuns then
+      h.nodes = nil  -- libellés gardés par le faux hôte, hors des données de l'app (audit P06)
       jit.flush()  -- traces compilées : objets du tas, hors des données de l'app
       collectgarbage('collect')
       collectgarbage('collect')

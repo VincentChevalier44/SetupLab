@@ -87,7 +87,7 @@
   .lead { color: var(--muted); font-size: 1.08rem; margin: 0; max-width: 62ch; }
   .layout {
     display: grid;
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
     gap: 32px;
     padding-top: 28px;
     padding-bottom: 40px;
@@ -172,6 +172,8 @@
     font-weight: 600;
     white-space: nowrap;
   }
+  .layout > * { min-width: 0; overflow-wrap: anywhere; }
+  @media (max-width: 899px) { .btn { white-space: normal; } }
   .btn.primary { background: var(--btn-primary); }
   .btn.go { background: var(--btn-go); }
   .btn.danger { background: var(--btn-danger); }
@@ -202,7 +204,7 @@
 
 <header class="top">
   <div class="inner">
-    <span class="badge">Version 1.0 — beta 2.0.5</span>
+    <span class="badge">Version 1.0 — beta 2.0.6.1</span>
     <p class="switch"><a href="notice.fr.html" hreflang="fr">Version française</a></p>
     <h1>SetupLab — user guide</h1>
     <p class="lead">The Custom Shaders Patch app that computes, explains and refines your Assetto Corsa setups, fitted to your own laps.</p>
@@ -256,13 +258,13 @@
   <h2>2. Installation</h2>
   <ol>
     <li>Requirements: Assetto Corsa with <strong>Custom Shaders Patch 0.2.11</strong> (the free version installed by Content Manager) or newer, paid previews included.</li>
-    <li>Extract <code>SetupLab-1.0.0-beta.2.0.5.zip</code> into <code>assettocorsa/apps/lua/</code>: it already contains the <code>SetupLab/</code> folder. In the end, <code>assettocorsa/apps/lua/SetupLab/</code> holds <code>SetupLab.lua</code> and <code>manifest.ini</code> (no <code>SetupLab</code> folder inside another <code>SetupLab</code>). To update: close Assetto Corsa, <strong>delete the old <code>apps/lua/SetupLab</code> folder</strong>, then extract the new archive. Your settings, track memory and saved setups are kept: they are stored outside this folder. Since 1.5.4, SetupLab can also update itself (see below).</li>
+    <li>Extract <code>SetupLab-1.0.0-beta.2.0.6.1.zip</code> into <code>assettocorsa/apps/lua/</code>: it already contains the <code>SetupLab/</code> folder. In the end, <code>assettocorsa/apps/lua/SetupLab/</code> holds <code>SetupLab.lua</code> and <code>manifest.ini</code> (no <code>SetupLab</code> folder inside another <code>SetupLab</code>). To update: close Assetto Corsa, <strong>delete the old <code>apps/lua/SetupLab</code> folder</strong>, then extract the new archive. Your settings, track memory and saved setups are kept: they are stored outside this folder. Since 1.5.4, SetupLab can also update itself (see below).</li>
     <li>In game, open <strong>SetupLab</strong> from the app bar or the setup screen. Three more windows exist: <strong>SetupLab Track</strong> (the same interface, opened from the app bar while driving: in a race you start on the grid), <strong>SetupLab Overlay</strong> (on track) and <strong>SetupLab Debug</strong> (diagnostics).</li>
   </ol>
     <h3>In-game update</h3>
   <p>Since beta 1.5.4, once per AC launch, SetupLab reads the number of the latest published version on GitHub (setting <strong>Check for updates at launch</strong>, SETTINGS tab, ticked by default). If it is newer, an "Update available" line appears at the top of the window with <span class="btn go">Update</span>, to click in the pits, car stopped. Nothing is downloaded without that click. SetupLab then downloads the release archive, checks its size and SHA-256 fingerprint, checks its content, then replaces the app's files in one go (the previous ones are put back if anything fails); files of the old version that no longer exist go to the Recycle Bin. CSP then reloads SetupLab, which comes back on standby. No game or personal data is sent; GitHub only sees your IP address, as for any web page.</p>
   <p>The SetupLab window works like a sharp zoom: make it narrower and everything shrinks in proportion, with the full layout kept, down to 390 × 390 pixels. The <strong>Window text size</strong> setting (SETTINGS tab, Display, 0.5 to 1.5, 0.85 by default) sets the largest size; a wider window widens the page without making the text larger. The text stays sharp at every size.</p>
-  <p>Online, SetupLab works <strong>exactly as offline</strong>, in every session (setting <strong>Active online</strong>, SETTINGS tab, ticked by default: untick it if a league's rules forbid apps; SetupLab then pauses online). Nothing is sent to the server; a setup imposed by the server is not loaded. It pauses in replays.</p>
+  <p>Online, SetupLab works <strong>exactly as offline</strong>, in every session (setting <strong>Active online</strong>, SETTINGS tab, ticked by default: untick it if a league's rules forbid apps; SetupLab then pauses online). Nothing is sent to the server; a setup imposed by the server is not loaded. In replays it writes, tidies and loads nothing.</p>
 </section>
 
 <section id="language">
@@ -341,7 +343,7 @@
       <tr><td><span class="btn primary">Carry on refining</span> / <span class="btn plain">Lock vN</span></td><td>The question asked after every validation: a new version with your next laps, or the locked version.</td></tr>
       <tr><td><span class="btn primary">Start from qualifying vN</span> / <span class="btn plain">Resume my race vN</span></td><td>RACE tab: the race start, in one click (see Race setup).</td></tr>
       <tr><td><span class="btn primary">Refine during the race</span></td><td>RACE tab, in a race session (SetupLab Track window): analyses this race from the setup in the car; the race setup is offered at the finish (see During a race).</td></tr>
-      <tr><td><span class="btn go">Update</span></td><td>Installs the newly published version (see <a href="#installation">Installation</a>).</td></tr>
+      <tr><td><span class="btn go">Update</span></td><td>Installs the newly published version (see <a href="#install">Installation</a>).</td></tr>
       <tr><td><span class="btn plain">Stop the refinement</span></td><td>Stops the refinement; if SetupLab is active, it also goes on standby.</td></tr>
       <tr><td><span class="btn plain">Release your changes</span></td><td>Gives the settings you changed by hand, and the refused settings, back to the computation.</td></tr>
       <tr><td><span class="btn plain">Measure the real gain</span></td><td>Compares the predicted gain with the measured gain: a clean lap with the original setup, then one with the proposed setup loaded.</td></tr>
@@ -529,7 +531,7 @@
 
 <footer>
   <div class="inner">
-    SetupLab 1.0 — beta 2.0.5 (<code>1.0.0-beta.2.0.5</code>) · MIT licence ·
+    SetupLab 1.0 — beta 2.0.6.1 (<code>1.0.0-beta.2.0.6.1</code>) · MIT licence ·
     <a href="https://github.com/VincentChevalier44/SetupLab">github.com/VincentChevalier44/SetupLab</a><br>
     Assetto Corsa is a trademark of Kunos Simulazioni. SetupLab is an independent project.
   </div>

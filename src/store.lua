@@ -52,7 +52,9 @@ M.SCHEMAS = {
     -- vos temps réels avec ce setup (09/11/2026) : meilleur tour d'AC (tour rapide), moyenne et nombre de tours (course)
     best = { 'number', 0, 1e4 }, mean = { 'number', 0, 1e4 }, laps = { 'number', 0, 1e5 },
     -- empreinte des seules valeurs des réglages (2.0.3) : réenregistré par le menu d'AC aux mêmes réglages = même référence
-    vhash = HASH },
+    vhash = HASH,
+    -- reprise d'un fichier retouché (audit C03 du 21/12/2026) : le temps de son nom n'est plus le sien
+    noname = FLAG },
   -- versions de qualification validées (1.5.3, décision de Vincent du 02/11/2026 : la course part de l'une d'elles,
   -- d'un lancement d'AC à l'autre) ; clé : voiture, circuit, disposition, « qualif », empreinte du fichier
   ver = { file = { 'string' }, hash = HASH, version = { 'number', 0, 1000 }, stamp = STAMP },
@@ -164,15 +166,16 @@ function M.serialize(entries)
 end
 
 -- Entrées relues d'un texte stocké, chaque champ validé ; renvoie entries, raison (version inconnue,
--- lignes rejetées).
+-- lignes rejetées) et vrai si tout le contenu est ignoré (trop gros, en-tête absent, version plus récente ou inconnue :
+-- audit F06, il ne doit pas être réécrit par-dessus).
 function M.parse(text)
   local entries, rejected = {}, 0
   if type(text) ~= 'string' or text == '' then return entries, nil end
-  if #text > K.storeMaxBytes then return entries, 'contenu trop volumineux : ignoré' end
+  if #text > K.storeMaxBytes then return entries, 'contenu trop volumineux : ignoré', true end
   local version = tonumber(text:match('^setuplab%-store (%d+)'))
-  if version == nil then return entries, 'en-tête absent : contenu ignoré' end
-  if version > M.VERSION then return entries, 'version ' .. version .. ' plus récente que l\'app : contenu ignoré' end
-  if version < 1 then return entries, 'version ' .. version .. ' inconnue : contenu ignoré' end
+  if version == nil then return entries, 'en-tête absent : contenu ignoré', true end
+  if version > M.VERSION then return entries, 'version ' .. version .. ' plus récente que l\'app : contenu ignoré', true end
+  if version < 1 then return entries, 'version ' .. version .. ' inconnue : contenu ignoré', true end
   local count = 0
   for line in text:gmatch('[^|]+') do
     count = count + 1
@@ -202,18 +205,38 @@ function M.open(host)
     store.reason = ok and 'ac.storage sans valeur' or tostring(value)
     return store
   end
-  store.value = value
+  -- audit F06 (21/12/2026) : l'écriture n'est ouverte qu'après une lecture réussie et un format reconnu ; sinon la séance
+  -- reste en mémoire (rien n'est écrit) et l'état sur le disque reste intact (retour d'une version plus récente compris)
   local okGet, text = call(function() return value:get() end)
   if not okGet then
-    store.reason = tostring(text)
+    store.status, store.reason = 'illisible', 'lecture impossible : ' .. tostring(text) .. ' (rien n\'est enregistré)'
     return store
   end
-  store.entries, store.reason = M.parse(text)
+  local entries, reason, ignored = M.parse(text)
+  store.entries, store.reason = entries, reason
+  if ignored then
+    store.status, store.raw = 'incompatible', text
+    store.reason = tostring(reason) .. ' (rien n\'est enregistré pour ne pas l\'écraser)'
+    store.value = nil
+    store.resettable = value
+    return store
+  end
+  store.value = value
   store.status = 'ouvert'
   -- entrées relues d'une séance précédente : preuve que la valeur a fait l'aller-retour sur disque
   store.loaded = 0
   for _ in pairs(store.entries) do store.loaded = store.loaded + 1 end
   return store
+end
+
+-- Repartir d'un stockage vide après un format incompatible (choix explicite du pilote) : l'ancien contenu est remplacé à
+-- la prochaine écriture par les seules entrées de cette séance ; les fichiers de setup ne sont pas touchés. Renvoie vrai si
+-- l'écriture est ouverte.
+function M.reset(store)
+  if store.status ~= 'incompatible' or store.resettable == nil then return false end
+  store.value, store.resettable, store.raw = store.resettable, nil, nil
+  store.status, store.reason, store.dirty = 'ouvert', nil, true
+  return true
 end
 
 -- Horodatage d'une entrée : seconde entière (un nombre court dans le texte stocké).
@@ -277,8 +300,38 @@ local function rankOf(key, entry)
   return M.PURGE_RANK[kind] or 1
 end
 
+-- Taille exacte des lignes d'une entrée dans le texte stocké (« clé#champ=valeur » et le séparateur « | »).
+local function sizeOf(key, entry)
+  local n = 0
+  for field, value in pairs(entry) do n = n + #key + #field + 3 + #encode(value) end
+  return n
+end
+
 function M.purge(store)
   local text = M.serialize(store.entries)
+  if #text <= K.storeMaxBytes then return text end
+  -- audit P04 (21/12/2026) : victimes triées une fois dans l'ordre de toujours (rang, date, clé), taille de chaque entrée
+  -- comptée exactement, une seule sérialisation ensuite (avant : une sérialisation complète par entrée retirée)
+  local list = {}
+  for key, entry in pairs(store.entries) do
+    local rank = rankOf(key, entry)
+    if rank then list[#list + 1] = { key = key, rank = rank, stamp = entry.stamp or 0 } end
+  end
+  table.sort(list, function(a, b)
+    if a.rank ~= b.rank then return a.rank < b.rank end
+    if a.stamp ~= b.stamp then return a.stamp < b.stamp end
+    return a.key < b.key
+  end)
+  local size = #text
+  for _, v in ipairs(list) do
+    if size <= K.storeMaxBytes then break end
+    size = size - sizeOf(v.key, store.entries[v.key])
+    store.entries[v.key] = nil
+    store.purged = store.purged or {}
+    store.purged[#store.purged + 1] = v.key
+  end
+  text = M.serialize(store.entries)
+  -- garde-fou (compte faux) : la purge d'avant, entrée par entrée
   while #text > K.storeMaxBytes do
     local victim, bestRank, bestStamp = nil, math.huge, math.huge
     for key, entry in pairs(store.entries) do

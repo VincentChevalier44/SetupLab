@@ -17,7 +17,7 @@ APP = Path(__file__).resolve().parent.parent
 DIST = APP / 'dist'
 
 # Liste blanche : fichiers et dossiers distribués (tout le reste est exclu).
-FILES = ['SetupLab.lua', 'manifest.ini', 'icon.png', 'whk_racing.png', 'README.md', 'CHANGELOG.md', 'LICENSE']
+FILES = ['SetupLab.lua', 'manifest.ini', 'logo.png', 'whk_racing.png', 'README.md', 'CHANGELOG.md', 'LICENSE']
 DIRS = {'src': ('.lua',), 'docs': ('.md', '.html'), 'fonts': ('.ttf', '.txt')}
 # os.preciseClock (horloge officielle de CSP) : seule exception, accord de Vincent du 29/10/2026 ; os.date (heure locale,
 # accord du 03/11/2026) n'est jamais appelée directement : la colle la lit et la passe (aucun « os.date( » distribué) ;
@@ -62,10 +62,53 @@ def collect():
     return out
 
 
+def check_docs(version):
+    """Audit D01 (21/12/2026) : version courante identique partout où elle est affichée, ancres internes des notices
+    existantes. Les versions anciennes du journal ne sont pas touchées : seule la première entrée est lue."""
+    short = version.split('beta.', 1)[-1]
+    expected = {
+        'manifest.ini': [f'DESCRIPTION=Beta {short}.'],
+        'README.md': [f'**Version 1.0 — beta {short}** (`{version}`)'],
+        'docs/notice.html': [f'Version 1.0 — beta {short}<', f'SetupLab-{version}.zip',
+                             f'SetupLab 1.0 — beta {short} (<code>{version}</code>)'],
+        'docs/notice.fr.html': [f'Version 1.0 — bêta {short}<', f'SetupLab-{version}.zip',
+                                f'SetupLab 1.0 — bêta {short} (<code>{version}</code>)'],
+    }
+    for rel, needles in expected.items():
+        text = (APP / rel).read_text(encoding='utf-8')
+        for needle in needles:
+            if needle not in text:
+                sys.exit(f'version à jour absente de {rel} : « {needle} »')
+    first = re.search(r'^## (\S+)', (APP / 'CHANGELOG.md').read_text(encoding='utf-8'), re.M)
+    if not first or first.group(1) != version:
+        sys.exit(f'CHANGELOG.md : la première entrée doit être {version}')
+    for rel in ('docs/notice.html', 'docs/notice.fr.html'):
+        text = (APP / rel).read_text(encoding='utf-8')
+        ids = set(re.findall(r'\bid="([^"]+)"', text))
+        for ref in re.findall(r'href="#([^"]*)"', text):
+            if ref and ref not in ids:
+                sys.exit(f'ancre interne absente dans {rel} : #{ref}')
+
+
+def check_images():
+    """Logo officiel du 21/12/2026 (logo.png, nouveau nom : un fichier chargé par le jeu ne change jamais au même chemin) :
+    chaque image nommée par le manifeste (ICON=) ou dessinée par le code (drawImage) est distribuée et présente."""
+    names = set(re.findall(r'^ICON=(\S+)$', (APP / 'manifest.ini').read_text(encoding='utf-8'), re.M))
+    for path in [APP / 'SetupLab.lua', *sorted((APP / 'src').glob('*.lua'))]:
+        names.update(re.findall(r"drawImage,\s*'([^']+)'", path.read_text(encoding='utf-8')))
+    if not names:
+        sys.exit('aucune image trouvée dans manifest.ini ni dans le code')
+    for name in sorted(names):
+        if name not in FILES or not (APP / name).is_file():
+            sys.exit(f'image absente du paquet : {name}')
+
+
 def main():
     version = version_of_config()
     if version_of_manifest() != version:
         sys.exit(f'versions différentes : config.lua {version}, manifest.ini {version_of_manifest()}')
+    check_docs(version)
+    check_images()
     files = collect()
     for path in files:
         rel = path.relative_to(APP).as_posix()
