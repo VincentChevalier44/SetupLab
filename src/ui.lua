@@ -15,6 +15,7 @@ local L = require('src/i18n')
 local Skin = require('src/skin')
 local Dash = require('src/dash')
 local Calibration = require('src/calibration')
+local Explain = require('src/explain')
 
 local M = {}
 
@@ -43,16 +44,22 @@ end
 -- Langue (décision de Vincent du 26/10/2026 : anglais par défaut, français au choix, tout traduit) : l'interface
 -- dessine à travers un ui qui traduit chaque texte affiché et chaque libellé de bouton, case, onglet, section, curseur
 -- et saisie. Un libellé garde son identifiant ImGui français (« ### ») : les mêmes boutons dans les deux langues.
-local lblCache, lblCount = { en = {}, fr = {} }, 0
+local lblCache, lblCount = {}, 0
 local function lbl(text)
   if type(text) ~= 'string' then return text end
   local cache = lblCache[L.lang]
+  if cache == nil then
+    cache = {}
+    lblCache[L.lang] = cache
+  end
   local hit = cache[text]
   if hit then return hit end
   local visible, id = text:match('^(.-)###(.*)$')
   if visible == nil then visible, id = text, text end
   local out = L.t(visible) .. '###' .. id
-  if lblCount >= 2000 then lblCache, lblCount = { en = {}, fr = {} }, 0 end
+  if lblCount >= 2000 then
+    lblCache, lblCount = { [L.lang] = {} }, 0
+  end
   lblCache[L.lang][text], lblCount = out, lblCount + 1
   return out
 end
@@ -846,26 +853,30 @@ end
 -- Piste mouillée (D16 amendé le 21/10/2026, décision de Vincent) : conditions retenues, hypothèses du modèle,
 -- règle des aides (avant -> après, ou la raison de ne rien changer).
 local AID_NAMES = { TRACTION_CONTROL = 'Antipatinage', ABS = 'ABS' }
+-- Règle pluie d'une aide : avant -> après, ou la raison de ne rien changer.
+local function aidText(section, e)
+  local text = AID_NAMES[section] .. ' : '
+  if not e.to then return text .. tostring(e.note) end
+  return text .. tostring(e.from) .. ' -> ' .. e.to .. ' (règle pluie'
+    .. ((e.slipFrom or e.slipTo) and (', glissement admis ' .. Util.fmt(e.slipFrom, 2) .. ' -> ' .. Util.fmt(e.slipTo, 2)) or '')
+    .. ')' .. (e.assistNote and (' ; ' .. e.assistNote) or '')
+end
+
+-- État de la piste retenu par un calcul sous la pluie.
+local function wetTrackText(c)
+  return 'Piste : humidité ' .. Util.fmt((c.wetness or 0) * 100, 0) .. ' %, eau ' .. Util.fmt((c.water or 0) * 100, 0)
+    .. ' % ; eau sous les pneus ' .. (Util.isFinite(c.waterMm) and (Util.fmt(c.waterMm, 2) .. ' mm, mesurée sur le dernier tour')
+    or (Util.fmt((c.water or 0) * Config.K.wetWaterDepthMax, 1) .. ' mm, estimée'))
+end
+
 local function wetLines(host, q, r, palette)
   local c = q.conditions or {}
-  host.ui.textWrapped('Piste : humidité ' .. Util.fmt((c.wetness or 0) * 100, 0) .. ' %, eau ' .. Util.fmt((c.water or 0) * 100, 0)
-    .. ' % ; eau sous les pneus ' .. (Util.isFinite(c.waterMm) and (Util.fmt(c.waterMm, 2) .. ' mm, mesurée sur le dernier tour')
-    or (Util.fmt((c.water or 0) * Config.K.wetWaterDepthMax, 1) .. ' mm, supposée (H26)')))
-  wrapped(host, 'Modèle pluie à confirmer (H25 à H28) : film d\'eau selon le pneu, aquaplanage au-delà de ce que les rainures '
+  host.ui.textWrapped(wetTrackText(c))
+  wrapped(host, 'Modèle pluie à confirmer : film d\'eau selon le pneu, aquaplanage au-delà de ce que les rainures '
     .. 'évacuent (en v²), pneus plus froids ; vos tours mouillés le calibrent (calibration pluie, à part du sec).', palette.pending)
   for _, section in ipairs({ 'TRACTION_CONTROL', 'ABS' }) do
     local e = r.aids and r.aids[section]
-    if e then
-      local text = AID_NAMES[section] .. ' : '
-      if e.to then
-        text = text .. tostring(e.from) .. ' -> ' .. e.to .. ' (règle pluie'
-          .. ((e.slipFrom or e.slipTo) and (', glissement admis ' .. Util.fmt(e.slipFrom, 2) .. ' -> ' .. Util.fmt(e.slipTo, 2)) or '')
-          .. ')' .. (e.assistNote and (' ; ' .. e.assistNote) or '')
-      else
-        text = text .. tostring(e.note)
-      end
-      wrapped(host, text, e.assistNote and palette.pending or nil)
-    end
+    if e then wrapped(host, aidText(section, e), e.assistNote and palette.pending or nil) end
   end
 end
 
@@ -920,7 +931,7 @@ local function changesTable(host, kind, r, palette)
   for _, c in ipairs(r.changes) do
     local from, to = M.physicalText(c.var.kind, c.from), M.physicalText(c.var.kind, c.to)
     local clicks = (c.clicks > 0 and '+' or '') .. c.clicks
-    local why = L.lang == 'en' and c.explanationEn or c.explanation
+    local why = Explain.text(c, L.lang)
     if c.atBound then why = (why and (why .. '\n') or '') .. 'À confirmer : optimum en limite de la plage explorée.' end
     local label = { text = c.var.label, color = c.atBound and palette.pending or nil, tip = why }
     local gain = c.atBound and { text = 'à confirmer', color = palette.pending, tip = 'Optimum en limite de la plage explorée.' }
@@ -1558,12 +1569,21 @@ end
 
 -- Alertes d'un résultat : { text, color (clé de palette), small (petite police), key } ; partagées avec les pages
 -- Racing 26 (src/dash.lua).
-function M.resultNotes(kind, bucket, r)
+-- conditions (tableau de bord) : celles du calcul affiché ; sous la pluie, l'état de la piste et la règle des aides sont dits
+-- ici (23/12/2026 : le texte renvoyait à une « section Pluie » que le tableau de bord n'a jamais eue).
+function M.resultNotes(kind, bucket, r, conditions)
   local out = {}
   local function add(text, color, isSmall, key) out[#out + 1] = { text = text, color = color, small = isSmall, key = key } end
   if bucket == 'pluie' then
-    add('Setup pluie : composé ' .. tostring(r.compound and r.compound.name or '—') .. ' ; modèle pluie à confirmer '
-      .. '(H25 à H28), détail dans la section Pluie.', 'pending', true)
+    add('Setup pluie : composé ' .. tostring(r.compound and r.compound.name or '—') .. '. Modèle pluie encore en rodage : '
+      .. 'vos tours sous la pluie le calibrent, à part du sec.', 'pending', true)
+    if conditions then
+      add(wetTrackText(conditions), nil, true, 'wet')
+      for _, section in ipairs({ 'TRACTION_CONTROL', 'ABS' }) do
+        local e = r.aids and r.aids[section]
+        if e then add(aidText(section, e), e.assistNote and 'pending' or nil, true, 'wet') end
+      end
+    end
   end
   if r.fallback then add(r.fallback, 'pending') end
   for _, axle in ipairs({ 'F', 'R' }) do
@@ -1594,7 +1614,7 @@ function M.resultNotes(kind, bucket, r)
     add('Carburant : ' .. r.fuel.note, 'unavailable', nil, 'fuel')
   end
   if kind == 'quali' and r.absActive == false then
-    add('ABS coupé : risque de blocage au freinage pris en compte (H15).', 'pending')
+    add('ABS coupé : risque de blocage au freinage pris en compte.', 'pending')
   end
   if r.drs and r.drs.warning then add(r.drs.warning, 'unavailable') end
   if r.robustSkipped then
@@ -2161,7 +2181,7 @@ local function settingsSection(host, app, palette)
       -- hors des crans du setup : composé de pneus et aides au pilotage
       list[#list + 1] = { 'Composé de pneus', { text = 'choisi', color = palette.available, tip = 'D18 : composés secs comparés' },
         { text = 'modélisé', color = palette.available, tip = 'Slicks, intermédiaires et pluie comparés par le modèle mouillé '
-          .. '(H25 à H28) et la fenêtre de température mesurée ; jamais un pneu pluie d\'office sur le sec.' } }
+          .. 'et la fenêtre de température mesurée ; jamais un pneu pluie d\'office sur le sec.' } }
       list[#list + 1] = { 'Aides (antipatinage, ABS)', { text = 'conservé', color = palette.na, tip = 'Aides au pilote, non modélisées.' },
         { text = 'règle', color = palette.accent, tip = 'Niveaux plus stricts de ' .. tostring(app.settings.wetAidLevels or 0)
           .. ' cran(s) (réglage « Pluie : niveaux d\'aide en plus ») ; sens lu dans la table de la voiture.' } }
@@ -2178,16 +2198,19 @@ function M.companionShown(app)
   return app.companion ~= nil and app.companion.detected == true
 end
 
--- Choix de la langue (décision de Vincent du 26/10/2026 : anglais par défaut, français au choix).
-local LANGUAGES = { { 'en', 'English' }, { 'fr', 'Français' } }
+-- Choix de la langue (décisions de Vincent du 26/10/2026 : anglais par défaut, français au choix ; du 23/12/2026 : puis
+-- espagnol, italien et allemand).
 local function languageButtons(host, app, intents, palette, short)
-  for i, item in ipairs(LANGUAGES) do
-    if i > 1 then host.ui.sameLine() end
-    local label = (short and item[1]:upper() or item[2]) .. '###lang_' .. item[1] .. (short and '_short' or '')
-    if actionButton(host, app.ui, palette, label, app.settings.language == item[1] and 'primary' or nil, false) then
-      intents.setting = { key = 'language', value = item[1] }
+  for i, code in ipairs(L.LANGS) do
+    if i > 1 then nextInline(host, short and code:upper() or L.NAMES[code]) end
+    local label = (short and code:upper() or L.NAMES[code]) .. '###lang_' .. code .. (short and '_short' or '')
+    if actionButton(host, app.ui, palette, label, app.settings.language == code and 'primary' or nil, false) then
+      intents.setting = { key = 'language', value = code }
     end
     tip(host, Config.help.language)
+  end
+  if Config.machineLanguages[app.settings.language] then
+    colored(host, Config.languageMachine, palette.muted)
   end
 end
 
@@ -2331,13 +2354,17 @@ local function header(host, app, intents, palette)
     .. (d and d.trackFiles and ('\nCircuit : ' .. tostring(d.trackFiles.fullId)) or ''))
   ui.sameLine()
   colored(host, Config.version, palette.muted)
-  -- badge de langue : un clic passe à l'autre langue
+  -- badge de langue (sans le thème) : un clic passe à la langue suivante
   ui.sameLine()
-  local english = app.settings.language ~= 'fr'
-  if ui.button((english and 'EN' or 'FR') .. '###lang_toggle') then
-    intents.setting = { key = 'language', value = english and 'fr' or 'en' }
+  local code = L.NAMES[app.settings.language] and app.settings.language or 'en'
+  if ui.button(code:upper() .. '###lang_toggle') then
+    local nextCode = L.LANGS[1]
+    for i, c in ipairs(L.LANGS) do
+      if c == code then nextCode = L.LANGS[i % #L.LANGS + 1] end
+    end
+    intents.setting = { key = 'language', value = nextCode }
   end
-  tip(host, 'Language / Langue : English, Français.')
+  tip(host, 'Langue : English, Français, Español, Italiano, Deutsch.')
   -- SetupLab actif (décision de Vincent du 21/10/2026 : « on l'ouvre, on l'active, on roule »)
   nextInline(host, 'SetupLab actif')
   if ui.checkbox('SetupLab actif', app.auto == true) then intents.autoToggle = true end
@@ -3127,7 +3154,7 @@ function M.overlay(host, app, intents)
         local gain = { text = gainText(c.contribution or 0) .. (c.atBound and ' ?' or ''),
           color = palette[c.atBound and 'pending' or ((c.contribution or 0) >= 0 and 'available' or 'unavailable')],
           tip = c.atBound and 'À confirmer : optimum en limite de la plage explorée.' or nil }
-        rows[#rows + 1] = { { text = c.var.label, tip = L.lang == 'en' and c.explanationEn or c.explanation },
+        rows[#rows + 1] = { { text = c.var.label, tip = Explain.text(c, L.lang) },
           M.physicalText(c.var.kind, c.from) .. ' › ' .. M.physicalText(c.var.kind, c.to), gain }
       end
       grid(host, 'overlay', { 0.42, 0.36, 0.22 }, rows)

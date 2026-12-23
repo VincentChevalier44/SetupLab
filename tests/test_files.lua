@@ -157,12 +157,26 @@ tests['RG01 noms : genre et pluie dans le nom, nom choisi à la place de SetupLa
   T.eq(Util.versionInName('Mon_setup_Qualif_v4-2.ini', 'Qualif'), 4)
   T.eq(Util.versionInName('SetupLab_Course_v3.ini', 'Qualif'), nil)
   T.eq(Util.versionInName('SetupLab_Qualif_2026-10-22_13h33m30s.ini', 'Qualif'), nil, 'enregistrement daté : pas une version')
+  -- toutes les langues (23/12/2026) : espagnol, italien, allemand reconnus, pluie comprise ; jamais le genre de l'autre
+  T.eq(Util.versionInWords('SetupLab_Clasif_Lluvia_v7_1.40.000.ini', Config.fileWords, 'quali'), 7)
+  T.eq(Util.versionInWords('SetupLab_Gara_Pioggia_v5.ini', Config.fileWords, 'race'), 5)
+  T.eq(Util.versionInWords('SetupLab_Rennen_v2.ini', Config.fileWords, 'race'), 2)
+  T.eq(Util.versionInWords('SetupLab_Qualif_v9.ini', Config.fileWords, 'quali'), 9)
+  T.eq(Util.versionInWords('SetupLab_Carrera_v3.ini', Config.fileWords, 'quali'), nil)
+  T.eq(Util.versionInWords('SetupLab_Qualifica_2026-10-22_13h33m30s.ini', Config.fileWords, 'quali'), nil)
   local h, app = ready()
   T.eq(app.fileBase('quali', 'sec'), 'SetupLab_Qualif')
   T.eq(app.fileBase('race', 'pluie'), 'SetupLab_Course_Pluie')
   app.names.quali, app.names.race = 'Test Setup', 'Spa course'
   T.eq(app.fileBase('quali', 'sec'), 'Test_Setup_Qualif')
   T.eq(app.fileBase('race', 'sec'), 'Spa_course', 'le nom finit déjà par le genre : pas répété')
+  -- un mot d'une autre langue que le français, l'anglais et la langue choisie ne compte pas (23/12/2026)
+  app.names.race = 'Porsche Carrera'
+  T.eq(app.fileBase('race', 'sec'), 'Porsche_Carrera_Course', 'Carrera : un nom de voiture, pas le genre (joueur en français)')
+  app.settings.language = 'es'
+  T.eq(app.fileBase('race', 'sec'), 'Porsche_Carrera', 'en espagnol, Carrera est le genre : pas répété')
+  app.settings.language = 'fr'
+  app.names.race = 'Spa course'
   app.names.quali = ''
   -- enregistrement à la main : genre et date dans le nom
   h.click = 'Calculer le setup tour rapide'

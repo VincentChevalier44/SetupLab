@@ -37,7 +37,7 @@ end
 tests['C02 validation : types, non finis, bornes, entiers, énumérations'] = function()
   local v, fixes = Config.validate({
     enabled = 'oui', ds = 0 / 0, sliceBudgetMs = 100, perfStab = -2, optBudgetEvalsQ = 1234.6,
-    language = 'de', wBal = math.huge, inconnu = 5,
+    language = 'xx', wBal = math.huge, inconnu = 5,
   })
   T.eq(v.enabled, true, 'type invalide -> défaut')
   T.eq(v.ds, 2, 'NaN -> défaut')

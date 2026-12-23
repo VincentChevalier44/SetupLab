@@ -204,7 +204,7 @@
 
 <header class="top">
   <div class="inner">
-    <span class="badge">Version 1.0 — beta 2.0.6.1</span>
+    <span class="badge">Version 1.0 — beta 2.0.7</span>
     <p class="switch"><a href="notice.fr.html" hreflang="fr">Version française</a></p>
     <h1>SetupLab — user guide</h1>
     <p class="lead">The Custom Shaders Patch app that computes, explains and refines your Assetto Corsa setups, fitted to your own laps.</p>
@@ -258,7 +258,7 @@
   <h2>2. Installation</h2>
   <ol>
     <li>Requirements: Assetto Corsa with <strong>Custom Shaders Patch 0.2.11</strong> (the free version installed by Content Manager) or newer, paid previews included.</li>
-    <li>Extract <code>SetupLab-1.0.0-beta.2.0.6.1.zip</code> into <code>assettocorsa/apps/lua/</code>: it already contains the <code>SetupLab/</code> folder. In the end, <code>assettocorsa/apps/lua/SetupLab/</code> holds <code>SetupLab.lua</code> and <code>manifest.ini</code> (no <code>SetupLab</code> folder inside another <code>SetupLab</code>). To update: close Assetto Corsa, <strong>delete the old <code>apps/lua/SetupLab</code> folder</strong>, then extract the new archive. Your settings, track memory and saved setups are kept: they are stored outside this folder. Since 1.5.4, SetupLab can also update itself (see below).</li>
+    <li>Extract <code>SetupLab-1.0.0-beta.2.0.7.zip</code> into <code>assettocorsa/apps/lua/</code>: it already contains the <code>SetupLab/</code> folder. In the end, <code>assettocorsa/apps/lua/SetupLab/</code> holds <code>SetupLab.lua</code> and <code>manifest.ini</code> (no <code>SetupLab</code> folder inside another <code>SetupLab</code>). To update: close Assetto Corsa, <strong>delete the old <code>apps/lua/SetupLab</code> folder</strong>, then extract the new archive. Your settings, track memory and saved setups are kept: they are stored outside this folder. Since 1.5.4, SetupLab can also update itself (see below).</li>
     <li>In game, open <strong>SetupLab</strong> from the app bar or the setup screen. Three more windows exist: <strong>SetupLab Track</strong> (the same interface, opened from the app bar while driving: in a race you start on the grid), <strong>SetupLab Overlay</strong> (on track) and <strong>SetupLab Debug</strong> (diagnostics).</li>
   </ol>
     <h3>In-game update</h3>
@@ -269,10 +269,11 @@
 
 <section id="language">
   <h2>3. Language</h2>
-  <p>SetupLab is in <strong>English by default</strong>. The <span class="btn plain">EN</span> / <span class="btn plain">FR</span> badge at the top of the window switches language; the choice is also in the <strong>SETTINGS</strong> tab, and it is kept from one session to the next.</p>
+  <p>SetupLab is in <strong>English by default</strong>. The language badge at the top of the window (<span class="btn plain">EN</span>) opens the list: English, Français, Español, Italiano, Deutsch. The choice is also in the <strong>SETTINGS</strong> tab, and it is kept from one session to the next.</p>
   <ul>
     <li>Everything follows the language: menus, buttons, messages, hover help, on-screen announcements, overlay and debug window. A message already on screen switches too.</li>
-    <li>The <strong>names of new files</strong> follow the language: <code>SetupLab_Quali_v1.ini</code> in English, <code>SetupLab_Qualif_v1.ini</code> in French. Files already written in the other language are still recognised (version numbers, track memory, tidying).</li>
+    <li>The <strong>names of new files</strong> follow the language: <code>SetupLab_Quali_v1.ini</code> in English, <code>SetupLab_Qualif_v1.ini</code> in French (all five languages in <a href="#files">Files and names</a>). Files already written in another language are still recognised (version numbers, track memory, tidying).</li>
+    <li>The Spanish, Italian and German translations are made by AI. If you spot a mistake, please report it on <a href="https://github.com/VincentChevalier44/SetupLab/issues">GitHub</a>.</li>
   </ul>
 </section>
 
@@ -433,7 +434,7 @@
 
 <section id="rain">
   <h2>16. Rain</h2>
-  <p>CSP rain, and Pure's rain, which goes through CSP, is read directly. As soon as the track gets wet, every computation proposes a <strong>wet setup</strong>: compound chosen between slicks, intermediates and wets; pressures for cooler tyres; wing and settings optimised with wet grip; stricter traction control and ABS. Wet laps calibrate a model separate from the dry one. The track only switches between dry and wet after the new state has lasted 20 seconds: a brief reading of water no longer flips the setups.</p>
+  <p>CSP rain, and Pure's rain, which goes through CSP, is read directly. As soon as the track gets wet, every computation proposes a <strong>wet setup</strong>: compound chosen between slicks, intermediates and wets; pressures for cooler tyres; wing and settings optimised with wet grip; stricter traction control and ABS. Wet laps calibrate a model separate from the dry one. A lap during which the whole track dries or gets wet is timed, but not used for calibration. The track only switches between dry and wet after the new state has lasted 20 seconds: a brief reading of water no longer flips the setups.</p>
   <p><strong>Qualifying tyres</strong>: on a dry track, a qualifying setup uses the softest compound of the mounted range (hypersoft, ultrasoft, supersoft, then soft). A compound you refused with "Modify…", or one imposed in the settings, comes first.</p>
 </section>
 
@@ -471,6 +472,10 @@
   </table>
   </div>
   <ul>
+    <li>In Spanish, Italian and German, the words are:
+      <code>Clasif</code>, <code>Carrera</code>, <code>Lluvia</code>, <code>prueba</code>;
+      <code>Qualifica</code>, <code>Gara</code>, <code>Pioggia</code>, <code>prova</code>;
+      <code>Quali</code>, <code>Rennen</code>, <code>Regen</code>, <code>test</code>. Example: <code>SetupLab_Carrera_Lluvia_v3.ini</code>.</li>
     <li>Version numbers continue from one session to the next on the same track, whatever the language.</li>
     <li>The <strong>Setup name</strong> field replaces "SetupLab". Accents and spaces are removed; the kind is not repeated if your name already ends with it.</li>
     <li><strong>Your best lap</strong> (AC's timing) is added to the end of the name of a kept qualifying version (<code>SetupLab_Quali_v2_1.41.792.ini</code>), with the car stopped, never while driving.</li>
@@ -507,8 +512,8 @@
     <p>The SETTINGS tab gives the reason for each on hover: transient effect outside the model, track roughness not measured yet, setting defined by the car's script…</p>
   </details>
   <details>
-    <summary>How do I switch the app to French?</summary>
-    <p>One click on the <strong>EN</strong> badge at the top of the window, or the SETTINGS tab, "Français".</p>
+    <summary>How do I change the language of the app?</summary>
+    <p>Click the language badge (<strong>EN</strong>) at the top of the window, then pick a language in the list; or use the SETTINGS tab, "Language".</p>
   </details>
   <details>
     <summary>How do I report a problem?</summary>
@@ -531,7 +536,7 @@
 
 <footer>
   <div class="inner">
-    SetupLab 1.0 — beta 2.0.6.1 (<code>1.0.0-beta.2.0.6.1</code>) · MIT licence ·
+    SetupLab 1.0 — beta 2.0.7 (<code>1.0.0-beta.2.0.7</code>) · MIT licence ·
     <a href="https://github.com/VincentChevalier44/SetupLab">github.com/VincentChevalier44/SetupLab</a><br>
     Assetto Corsa is a trademark of Kunos Simulazioni. SetupLab is an independent project.
   </div>

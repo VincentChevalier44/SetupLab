@@ -70,10 +70,10 @@ EN = {
     'Consommation estimée par le modèle (marge de %s %) : après un tour en piste, relancer la découverte pour utiliser la mesure du jeu.':
         'Consumption estimated by the model (%s % margin): after a lap on track, run the discovery again to use the game measurement.',
     '%s mm, mesurée sur le dernier tour': '%s mm, measured on the last lap',
-    '%s mm, supposée (H26)': '%s mm, assumed (H26)',
+    '%s mm, estimée': '%s mm, estimated',
     'Piste : humidité %s %, eau %s % ; eau sous les pneus %s': 'Track: wetness %s %, water %s %; water under the tyres %s',
-    "Modèle pluie à confirmer (H25 à H28) : film d'eau selon le pneu, aquaplanage au-delà de ce que les rainures évacuent (en v²), pneus plus froids ; vos tours mouillés le calibrent (calibration pluie, à part du sec).":
-        'Rain model to confirm (H25 to H28): water film depending on the tyre, aquaplaning beyond what the grooves clear (in v²), cooler tyres; your wet laps calibrate it (wet calibration, separate from the dry one).',
+    "Modèle pluie à confirmer : film d'eau selon le pneu, aquaplanage au-delà de ce que les rainures évacuent (en v²), pneus plus froids ; vos tours mouillés le calibrent (calibration pluie, à part du sec).":
+        'Rain model to confirm: water film depending on the tyre, aquaplaning beyond what the grooves clear (in v²), cooler tyres; your wet laps calibrate it (wet calibration, separate from the dry one).',
     '%s -> %s (règle pluie%s)%s': '%s -> %s (rain rule%s)%s',
     'Pluie : composé %s': 'Rain: compound %s',
     'Relais : %s tours, %s arrêt(s), départ %s L': 'Stint: %s laps, %s stop(s), start %s L',
@@ -247,11 +247,11 @@ EN = {
         'Low confidence: model not calibrated (§9). Gains are indicative, check them on track.',
     'Dont %s s sur des réglages à confirmer (optimum en limite de la plage explorée).':
         'Of which %s s on settings to confirm (optimum at the edge of the explored range).',
-    'Setup pluie : composé %s ; modèle pluie à confirmer (H25 à H28), détail dans la section Pluie.':
-        'Wet setup: compound %s; rain model to confirm (H25 to H28), details in the Rain section.',
+    'Setup pluie : composé %s. Modèle pluie encore en rodage : vos tours sous la pluie le calibrent, à part du sec.':
+        'Wet setup: compound %s. The rain model is still being refined: your laps in the rain calibrate it, separately from the dry.',
     '%s en surchauffe : pression à froid jamais abaissée (une pression plus basse chauffe davantage, à confirmer) ; surveiller la température au prochain relais.':
         '%s overheating: cold pressure never lowered (a lower pressure heats up more, to confirm); watch the temperature on the next stint.',
-    'ABS coupé : risque de blocage au freinage pris en compte (H15).': 'ABS off: risk of locking under braking taken into account (H15).',
+    'ABS coupé : risque de blocage au freinage pris en compte.': 'ABS off: risk of locking under braking taken into account.',
     'Robustesse non évaluée : budget trop petit (§10.2). Augmenter le budget pour la prendre en compte.':
         'Robustness not evaluated: budget too small (§10.2). Increase the budget to take it into account.',
     '%s (après un tour valide sur le sec)': '%s (after a valid lap in the dry)',

@@ -8,6 +8,8 @@ local TrackModel = require('src/track_model')
 local K = Config.K
 
 local M = {}
+-- provenance d'une valeur de la voiture (src/car_model.lua), dite en clair
+local SOURCE_NAMES = { file = 'fichier', measured = 'mesuré', default = 'par défaut' }
 
 M.AVAILABLE = 'available'
 M.PENDING = 'pending'
@@ -483,7 +485,8 @@ function M.evaluate(static, d)
       local missing = d.carBaseMissing or {}
       add('car_model', 'Modèle de la voiture (§8.1)', #missing == 0 and M.AVAILABLE or M.UNAVAILABLE,
         #missing == 0 and (Util.fmt(d.carBase.massDry, 0) .. ' kg sans carburant, CG ' .. Util.fmt(d.carBase.cgHeight, 3)
-          .. ' m (' .. tostring(d.carBase.sources.cgHeight) .. '), ' .. #d.carBase.compounds .. ' composé(s), '
+          .. ' m (' .. (SOURCE_NAMES[d.carBase.sources.cgHeight] or tostring(d.carBase.sources.cgHeight)) .. '), '
+          .. #d.carBase.compounds .. ' composé(s), '
           .. #d.carBase.gears .. ' rapports ; modèle non calibré')
         or ('paramètres manquants : ' .. listText(missing)))
     end

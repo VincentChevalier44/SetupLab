@@ -1,21 +1,25 @@
 -- SetupLab — langue de l'interface (décision de Vincent du 26/10/2026 : anglais par défaut, français au choix ;
 -- « il faut absolument tout traduire, les menus, toute l'application complète ainsi que les tooltips »).
--- Les textes du code sont écrits en français ; l'anglais vient de src/lang_en.lua : phrases exactes, et modèles à
--- trous « %s » (nombres, noms de fichiers, phrases imbriquées, elles-mêmes traduites) reconnus au moment de
--- l'affichage. Un message déjà affiché change donc de langue avec le réglage. Un texte fait de plusieurs phrases
--- est traduit phrase par phrase si aucun modèle ne le reconnaît en entier. Module pur (aucune API du jeu).
-local EN = require('src/lang_en')
+-- Les textes du code sont écrits en français ; chaque autre langue vient de son dictionnaire src/lang_<code>.lua :
+-- phrases exactes, et modèles à trous « %s » (nombres, noms de fichiers, phrases imbriquées, elles-mêmes traduites)
+-- reconnus au moment de l'affichage. Un message déjà affiché change donc de langue avec le réglage. Un texte fait de
+-- plusieurs phrases est traduit phrase par phrase si aucun modèle ne le reconnaît en entier. Module pur (aucune API
+-- du jeu).
+-- Langues (décision de Vincent du 23/12/2026) : anglais par défaut, puis français, espagnol, italien et allemand.
+-- Un dictionnaire n'est chargé et indexé qu'à la première utilisation de sa langue (démarrage inchangé).
 
 local M = { lang = 'en', misses = nil, computed = 0 }
 
-local exact = {}
--- phrases calculées apprises avec leur traduction (explications des réglages) ; bornées
-local learned, learnedCount = {}, 0
+M.LANGS = { 'en', 'fr', 'es', 'it', 'de' }
+M.NAMES = { en = 'English', fr = 'Français', es = 'Español', it = 'Italiano', de = 'Deutsch' }
+local MODULES = { en = 'src/lang_en', es = 'src/lang_es', it = 'src/lang_it', de = 'src/lang_de' }
+
+-- Tables de la langue en cours (une « pack » par langue, construite à la première utilisation) : phrases exactes,
+-- phrases calculées apprises avec leur traduction (explications des réglages, bornées), modèles, cache, et textes
+-- remplis par L.f (nombres qui changent à chaque image : à part, pour ne pas chasser les traductions du cache).
+local exact, learned, byLead, noLead, generic = {}, {}, {}, {}, {}
+local leftover
 local LEARNED_MAX = 4000
-local byLead, noLead, generic = {}, {}, {}
-local cache, cacheSize = {}, 0
--- textes remplis par L.f (nombres qui changent à chaque image) : à part, pour ne pas chasser les traductions du cache
-local outputs, outputsSize = {}, 0
 local OUTPUTS_MAX = 600
 local CACHE_MAX = 3000
 local LEAD = 3
@@ -25,9 +29,10 @@ local function escape(s)
   return (s:gsub('[%^%$%(%)%%%.%[%]%*%+%-%?]', '%%%0'))
 end
 
-do
+local function index(DICT, P)
+  local exact, byLead, noLead, generic = P.exact, P.byLead, P.noLead, P.generic
   local list = {}
-  for fr, en in pairs(EN) do
+  for fr, en in pairs(DICT) do
     if fr:find('%s', 1, true) then
       local holes = select(2, fr:gsub('%%s', ''))
       local pattern = '^' .. escape(fr):gsub('%%%%s', '(.-)') .. '$'
@@ -74,11 +79,20 @@ local function fill(en, caps)
   end))
 end
 
--- Majuscule en tête si le texte français en avait une (« Calcul %s lancé » -> « %s computation started »).
+-- Majuscule en tête si le texte français en avait une (« Calcul %s lancé » -> « %s computation started ») : lettre
+-- simple ou accentuée (« è » -> « È »), après « ¿ » ou « ¡ » en espagnol.
 local function capital(fr, out)
-  local a, a2, b = fr:byte(1), fr:byte(2) or 0, out:byte(1)
+  local a, a2 = fr:byte(1), fr:byte(2) or 0
   local upper = (a and a >= 65 and a <= 90) or (a == 195 and a2 >= 128 and a2 <= 158)
-  if upper and b and b >= 97 and b <= 122 then return string.char(b - 32) .. out:sub(2) end
+  if not upper then return out end
+  local lead = (out:byte(1) == 194 and (out:byte(2) == 191 or out:byte(2) == 161)) and 2 or 0
+  local b, b2 = out:byte(lead + 1), out:byte(lead + 2) or 0
+  if b and b >= 97 and b <= 122 then
+    return out:sub(1, lead) .. string.char(b - 32) .. out:sub(lead + 2)
+  end
+  if b == 195 and b2 >= 160 and b2 <= 190 and b2 ~= 183 then
+    return out:sub(1, lead) .. string.char(195, b2 - 32) .. out:sub(lead + 3)
+  end
   return out
 end
 
@@ -97,8 +111,92 @@ local function looksFrench(s)
   return false
 end
 
--- Apprend la traduction d'une phrase calculée (le module qui la calcule la connaît dans les deux langues).
 M.looksFrench = looksFrench
+
+-- Reste-t-il du français dans un texte espagnol, italien ou allemand ? Les mots et les accents que la langue partage
+-- avec le français n'y comptent pas (« la », « de », « un » en espagnol, « des », « du » en allemand…).
+local SHARED = {
+  es = { [' la '] = true, [' le '] = true, [' les '] = true, [' de '] = true, [' un '] = true, [' sur '] = true, [' vos '] = true },
+  it = { [' la '] = true, [' le '] = true, [' un '] = true, [' de '] = true },
+  de = { [' des '] = true, [' du '] = true, [' piste'] = true },
+}
+-- accents propres au français (â ç ê ë î ï ô û, œ) ; é è à ù aussi en allemand, è à ù aussi en espagnol
+local ONLY_FR = '\195[\130\135\138\139\142\143\148\155\162\167\170\171\174\175\180\187]'
+local MORE_FR = { de = '\195[\128\136\137\153\160\168\169\185]', es = '\195[\128\136\153\160\168\185]' }
+local function looksFrenchIn(lang)
+  local shared, more = SHARED[lang] or {}, MORE_FR[lang]
+  return function(s)
+    if type(s) ~= 'string' then return false end
+    if s:find(ONLY_FR) or s:find('\197[\146\147]') or (more and s:find(more)) then return true end
+    local padded = ' ' .. s:lower() .. ' '
+    for _, w in ipairs(FRENCH_WORDS) do
+      if not shared[w] and padded:find(w, 1, true) then return true end
+    end
+    return false
+  end
+end
+M.looksFrenchIn = function(lang, s) return (lang == 'en' and looksFrench or looksFrenchIn(lang))(s) end
+
+-- Mots propres au français pour une langue : mots (3 octets et plus) des textes français du dictionnaire qu'aucune
+-- traduction n'emploie (23/12/2026 : « illisible » ou « glissement admis », sans accent, passaient pour de l'espagnol).
+-- Renvoie une fonction : premier mot français d'un texte, ou nil. Chemins, fichiers et noms de sections n'y comptent pas.
+local WORD = '[%a\128-\255]+'
+function M.frenchWords(dict)
+  local french = {}
+  for fr in pairs(dict) do
+    for word in fr:lower():gmatch(WORD) do
+      if #word >= 3 then french[word] = true end
+    end
+  end
+  for _, text in pairs(dict) do
+    for word in text:lower():gmatch(WORD) do french[word] = nil end
+  end
+  return function(s)
+    if s:find('[/\\_%.]') then
+      s = s:gsub('%a:[/\\][^;,()]*', ' '):gsub('[%w_%-]+%.%l%l%l', ' '):gsub('%w+_[%w_]*', ' ')
+    end
+    for word in s:lower():gmatch(WORD) do
+      if french[word] then return word end
+    end
+    return nil
+  end
+end
+
+-- Tables d'une langue, construites à la première utilisation (dictionnaire chargé puis indexé).
+local packs = {}
+local function pack(lang)
+  local P = packs[lang]
+  if P then return P end
+  P = { lang = lang, exact = {}, learned = {}, learnedCount = 0, byLead = {}, noLead = {}, generic = {}, cache = {},
+    cacheSize = 0, outputs = {}, outputsSize = 0, leftover = lang == 'en' and looksFrench or looksFrenchIn(lang) }
+  local ok, dict = pcall(require, MODULES[lang])
+  dict = ok and type(dict) == 'table' and dict or {}
+  index(dict, P)
+  -- anglais : détecteur inchangé ; autres langues : aussi par le vocabulaire (accents et petits mots partagés)
+  if lang ~= 'en' then
+    local base, french = P.leftover, M.frenchWords(dict)
+    P.leftover = function(s) return base(s) or french(s) ~= nil end
+  end
+  packs[lang] = P
+  return P
+end
+
+-- Tables dont se servent les fonctions de traduction ci-dessous (celles de la langue en cours, ou d'une autre le
+-- temps de M.to).
+local active
+local function activate(P)
+  active = P
+  exact, learned, byLead, noLead, generic, leftover = P.exact, P.learned, P.byLead, P.noLead, P.generic, P.leftover
+end
+-- Tables de la langue choisie (l'anglais tant qu'aucune n'est choisie ; le français n'a rien à traduire).
+local current
+local function chosen()
+  if current == nil then
+    current = pack(M.lang == 'fr' and 'en' or M.lang)
+    activate(current)
+  end
+  return current
+end
 
 local bySentences, full
 
@@ -123,7 +221,7 @@ local function tryPatterns(list, s, depth, strict)
         end
         local out = capital(s, fill(p.en, caps))
         -- un modèle qui laisse du français : au premier niveau, le suivant peut mieux découper
-        if depth > 0 or not looksFrench(out) then return out end
+        if depth > 0 or not leftover(out) then return out end
         first = first or out
       end
     end
@@ -177,52 +275,75 @@ function full(s, depth)
   for _, step in ipairs(STEPS) do
     local out = step(s, depth)
     if out then
-      if depth > 0 or not looksFrench(out) then return out end
+      if depth > 0 or not leftover(out) then return out end
       first = first or out
     end
   end
   return first
 end
 
-function M.remember(fr, en)
-  if type(fr) ~= 'string' or type(en) ~= 'string' or learned[fr] == en then return end
-  if learnedCount >= LEARNED_MAX then learned, learnedCount = {}, 0 end
-  learned[fr], learnedCount = en, learnedCount + 1
-  cache[fr] = nil
+-- Apprend la traduction d'une phrase calculée (le module qui la calcule la connaît dans chaque langue).
+function M.remember(fr, text, lang)
+  lang = lang or 'en'
+  if type(fr) ~= 'string' or type(text) ~= 'string' or lang == 'fr' or not MODULES[lang] then return end
+  local P = pack(lang)
+  if P.learned[fr] == text then return end
+  if P.learnedCount >= LEARNED_MAX then
+    for k in pairs(P.learned) do P.learned[k] = nil end
+    P.learnedCount = 0
+  end
+  P.learned[fr], P.learnedCount = text, P.learnedCount + 1
+  P.cache[fr] = nil
+end
+
+-- Texte dans une langue donnée, quelle que soit la langue choisie.
+function M.to(lang, s)
+  if type(s) ~= 'string' or s == '' or lang == 'fr' or not MODULES[lang] then return s end
+  local back = active or chosen()
+  activate(pack(lang))
+  local out = full(s, 0) or s
+  activate(back)
+  return out
 end
 
 -- Texte en anglais quelle que soit la langue choisie.
 function M.en(s)
-  if type(s) ~= 'string' or s == '' then return s end
-  return full(s, 0) or s
+  return M.to('en', s)
 end
 
 -- Oublie les traductions déjà faites (banc : oublis comptés depuis le début).
 function M.reset()
-  cache, cacheSize = {}, 0
+  for _, P in pairs(packs) do P.cache, P.cacheSize = {}, 0 end
 end
 
 function M.set(lang)
-  M.lang = lang == 'fr' and 'fr' or 'en'
+  lang = M.NAMES[lang] and lang or 'en'
+  if lang == M.lang and current then return end
+  M.lang = lang
+  if lang ~= 'fr' then
+    current = pack(lang)
+    activate(current)
+  end
 end
 
 -- Texte dans la langue choisie (le texte français tel quel en français).
 function M.t(s)
-  if M.lang ~= 'en' or type(s) ~= 'string' or s == '' then return s end
-  local hit = cache[s]
+  if M.lang == 'fr' or type(s) ~= 'string' or s == '' then return s end
+  local P = current or chosen()
+  local hit = P.cache[s]
   if hit then return hit end
-  if outputs[s] then return s end
+  if P.outputs[s] then return s end
   M.computed = M.computed + 1
   if M.recent then M.recent[#M.recent + 1] = s end
   local out = full(s, 0) or s
-  if M.misses and not (exact[s] or learned[s]) and looksFrench(out) then M.misses[s] = out end
+  if M.misses and not (exact[s] or learned[s]) and leftover(out) then M.misses[s] = out end
   -- banc : textes laissés tels quels qui contiennent des mots (à relire : français sans accent ?)
   if M.unmatched and out == s and s:find('%l%l%l%l') then M.unmatched[s] = true end
-  if cacheSize >= CACHE_MAX then
-    cache, cacheSize = {}, 0
+  if P.cacheSize >= CACHE_MAX then
+    P.cache, P.cacheSize = {}, 0
   end
-  cache[s], cacheSize = out, cacheSize + 1
-  if out ~= s then cache[out], cacheSize = out, cacheSize + 1 end
+  P.cache[s], P.cacheSize = out, P.cacheSize + 1
+  if out ~= s then P.cache[out], P.cacheSize = out, P.cacheSize + 1 end
   return out
 end
 
@@ -241,9 +362,12 @@ function M.f(fmt, ...)
   else
     out = string.format(translated, ...)
   end
-  if M.lang == 'en' and not outputs[out] then
-    if outputsSize >= OUTPUTS_MAX then outputs, outputsSize = {}, 0 end
-    outputs[out], outputsSize = true, outputsSize + 1
+  if M.lang ~= 'fr' then
+    local P = current or chosen()
+    if not P.outputs[out] then
+      if P.outputsSize >= OUTPUTS_MAX then P.outputs, P.outputsSize = {}, 0 end
+      P.outputs[out], P.outputsSize = true, P.outputsSize + 1
+    end
   end
   return out
 end

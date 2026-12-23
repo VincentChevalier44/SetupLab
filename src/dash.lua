@@ -40,7 +40,9 @@ end
 -- ---------------------------------------------------------------------------
 
 local UPPER = { ['é'] = 'É', ['è'] = 'È', ['ê'] = 'Ê', ['ë'] = 'Ë', ['à'] = 'À', ['â'] = 'Â', ['ä'] = 'Ä', ['ç'] = 'Ç',
-  ['ô'] = 'Ô', ['ö'] = 'Ö', ['û'] = 'Û', ['ù'] = 'Ù', ['ü'] = 'Ü', ['î'] = 'Î', ['ï'] = 'Ï', ['œ'] = 'Œ', ['æ'] = 'Æ' }
+  ['ô'] = 'Ô', ['ö'] = 'Ö', ['û'] = 'Û', ['ù'] = 'Ù', ['ü'] = 'Ü', ['î'] = 'Î', ['ï'] = 'Ï', ['œ'] = 'Œ', ['æ'] = 'Æ',
+  -- espagnol, italien, allemand (23/12/2026) ; ß en capitales : SS (sans le ẞ, absent des polices)
+  ['á'] = 'Á', ['í'] = 'Í', ['ó'] = 'Ó', ['ú'] = 'Ú', ['ñ'] = 'Ñ', ['ì'] = 'Ì', ['ò'] = 'Ò', ['ß'] = 'SS' }
 local upCache, upCount = {}, 0
 -- capitales d'un texte déjà traduit (traduire d'abord : les clés du dictionnaire restent en casse normale)
 -- Valeur qui change à chaque image (coût par image, progression d'un calcul, points du tour) gardée quelques images
@@ -409,7 +411,7 @@ local function tabsRow(tabs, x, y, w, narrow, sups)
     local bw = pix(it.tw) + 2 * p + it.sw
     if cx > x and cx + bw > x + w then cx, cy = x, cy + h + 2 end
     X.ui.setCursor(vec(1, scrX(cx), scrY(cy)))
-    if X.ui.invisibleButton('###tab_' .. it.id, bsize(bw, h)) then app.ui.tab = it.id end
+    if X.ui.invisibleButton('###tab_' .. it.id, bsize(bw, h)) then app.ui.tab, app.ui.langMenu = it.id, nil end
     local active = app.ui.tab == it.id
     if active then
       slanted(cx, cy, cx + bw, cy + h, Skin.TAB_SLANT + 1, X.c.blue)
@@ -478,22 +480,22 @@ local function header(tabs, W, narrow)
     .. 'qualification ; course en course) et annonce chaque proposition ; à vous de l\'essayer, de trier ses réglages et de la '
     .. 'valider. En veille : rien n\'est calculé ni enregistré tout seul. Pour ce lancement d\'AC : jamais actif tout seul au '
     .. 'démarrage.')
-  local english = app.settings.language ~= 'fr'
-  local langText = english and 'EN' or 'FR'
+  -- badge de langue : un clic ouvre la liste des langues (décision de Vincent du 23/12/2026), un autre la ferme
+  local langText = (L.NAMES[app.settings.language] and app.settings.language or 'en'):upper()
   local lw = measure('section', 12, langText) + 14
   local lx = sx - 8 - lw
   X.ui.setCursor(vec(1, scrX(lx), scrY((rowH - 24) / 2)))
   if X.ui.invisibleButton('###lang_toggle', bsize(lw, 24)) then
-    X.intents.setting = { key = 'language', value = english and 'fr' or 'en' }
+    app.ui.langMenu = not app.ui.langMenu or nil
   end
-  local hot = hovered()
+  local hot = hovered() or app.ui.langMenu == true
   X.ui.drawRectFilled(vec(1, scrX(lx), scrY((rowH - 24) / 2)), vec(2, scrX(lx + lw), scrY((rowH + 24) / 2)),
     hot and c.blue or c.langLine, 0)
   X.ui.drawRectFilled(vec(1, scrX(lx + 1), scrY((rowH - 24) / 2 + 1)), vec(2, scrX(lx + lw - 1), scrY((rowH + 24) / 2 - 1)),
     c.langBg, 0)
   local _, lh = measure('section', 12, langText)
   text('section', 12, langText, lx + 7, (rowH - lh) / 2, c.light)
-  tip('Language / Langue : English, Français.')
+  tip('Langue : English, Français, Español, Italiano, Deutsch.')
   -- état : au stand, en piste (enregistrement), en veille
   local grid = app.raceGrid and app.raceGrid()
   local atPit = (app.carAtPit and app.carAtPit()) or grid
@@ -1081,10 +1083,10 @@ end
 
 -- alertes du résultat (src/ui.lua M.resultNotes) : une ligne chacune ; la calibration est déjà dans l'état du modèle
 local NOTE_SORT = { pending = 'warn', unavailable = 'error' }
-local function resultNotes(kind, bucket, result, x, y, w)
+local function resultNotes(kind, bucket, result, x, y, w, conditions)
   if result == nil then return 0 end
   local cy = y
-  for _, n in ipairs(X.U.resultNotes(kind, bucket, result)) do
+  for _, n in ipairs(X.U.resultNotes(kind, bucket, result, conditions)) do
     if n.key ~= 'calibration' then cy = cy + messageBar(L.t(n.text), x, cy, w, NOTE_SORT[n.color] or 'info') + 6 end
   end
   return cy - y
@@ -1119,7 +1121,9 @@ local function changesPanel(kind, e, r, x, y, w, dry)
   local narrow = w < 360
   local pw0 = w - 28
   local groupW0 = narrow and 0 or 66
-  local toggleW0 = open and 124 or 0
+  -- sélecteur « Gardé | Refusé » : 124 px, plus large si les mots le demandent (« Conservado | Rechazado », vu le 23/12/2026)
+  local toggleW0 = open and math.max(124, math.ceil(math.max(measure('section', 11, up(L.t('Gardé'))),
+    measure('section', 11, up(L.t('Refusé')))) + 8) * 2 + 8) or 0
   -- une ligne si nom, « à confirmer », valeur et delta tiennent ; sinon valeur et delta sous le nom
   local function twoLines(row)
     if narrow then return true end
@@ -1161,7 +1165,7 @@ local function changesPanel(kind, e, r, x, y, w, dry)
   local groupW = narrow and 0 or 66
   local maxGain = 0.001
   for _, row in ipairs(rows) do maxGain = math.max(maxGain, math.abs(row.gain or 0)) end
-  local toggleW = open and 124 or 0
+  local toggleW = toggleW0
   local deltaW = 58
   for _, row in ipairs(rows) do
     row.keep = row.item == nil or row.item.keep == true
@@ -1246,7 +1250,16 @@ end
 -- équilibre : moyen actuel › proposé, et par vitesse de virage
 local function balancePanel(r, x, y, w, dry)
   if r == nil or not Util.isFinite(r.balanceProposed) then return 0 end
-  local h = 92
+  -- libellés des vitesses après le nombre mesuré (« 0.98 » les touchait à la taille 1,5)
+  local nx = x + math.max(130, math.ceil(14 + measure('display', 17, Util.fmt(r.balanceCurrent, 2)) + 18
+    + measure('display', 30, Util.fmt(r.balanceProposed, 2)) + 8))
+  local gx = nx + 52
+  local gw = math.max(40, x + w - 14 - 36 - gx)
+  -- libellés de la jauge : sur deux lignes quand ils ne tiennent pas côte à côte (allemand dans une fenêtre étroite,
+  -- 23/12/2026), le cadre grandit d'autant
+  local left, right = '‹ ' .. L.t('sous-vireur'), L.t('survireur') .. ' ›'
+  local stacked = measure('text', 10, left) + measure('text', 10, right) + 8 > gw
+  local h = stacked and 104 or 92
   if dry then return h end
   local c = X.c
   panel(x, y, x + w, y + h)
@@ -1258,9 +1271,6 @@ local function balancePanel(r, x, y, w, dry)
   local bands = balanceBands(r.cornersProposed)
   local cur = balanceBands(r.cornersCurrent)
   if bands == nil then return h end
-  local nx = x + 14 + 104 + 12
-  local gx = nx + 52
-  local gw = math.max(40, x + w - 14 - 36 - gx)
   local names = { 'Lents', 'Moyens', 'Rapides' }
   for i = 1, 3 do
     local by = y + 12 + (i - 1) * 18
@@ -1281,9 +1291,8 @@ local function balancePanel(r, x, y, w, dry)
     end
   end
   local ly = y + 12 + 3 * 18
-  text('text', 10, '‹ ' .. L.t('sous-vireur'), gx, ly, c.grey)
-  local s = L.t('survireur') .. ' ›'
-  text('text', 10, s, gx + gw - measure('text', 10, s), ly, c.grey)
+  text('text', 10, left, gx, ly, c.grey)
+  text('text', 10, right, gx + gw - measure('text', 10, right), stacked and (ly + 13) or ly, c.grey)
   return h
 end
 
@@ -1595,11 +1604,13 @@ local function toolsPanel(kind, x, y, w, dry)
   if running then
     local o = q.opt
     local f = Util.clamp(o.evaluations / math.max(1, q.budget), 0, 1)
-    rect(px, cy + 4, px + pw - 110, cy + 20, c.trackBg)
-    rect(px, cy + 4, px + (pw - 110) * f, cy + 20, c.blue)
+    -- bouton à la largeur de son libellé (« CANCELAR … » était coupé, vu en jeu le 23/12/2026)
+    local bw = math.min(math.floor(pw * 0.5), math.max(100, measure('button', 12, up(L.t((Skin.split(spec.cancel))))) + 28))
+    rect(px, cy + 4, px + pw - bw - 10, cy + 20, c.trackBg)
+    rect(px, cy + 4, px + (pw - bw - 10) * f, cy + 20, c.blue)
     text('mono', 11, L.f('%s : %s / %s', L.t(o.phase), hold('evals_' .. kind, o.evaluations, 6), q.budget), px + 6, cy + 5,
       c.light)
-    if button(spec.cancel, px + pw - 100, cy, 100, 24, nil, 12) then X.intents[kind .. 'Cancel'] = true end
+    if button(spec.cancel, px + pw - bw, cy, bw, 24, nil, 12) then X.intents[kind .. 'Cancel'] = true end
     cy = cy + 30
     for _, ln in ipairs(lines) do cy = cy + textBox('text', 11, ln[1], px, cy, pw, ln[2]) + 4 end
     return h
@@ -1755,9 +1766,10 @@ local function trackPanels(x, y, w, wide, dry)
   local qy = cols == 2 and y or (y + h1 + 8)
   panel(qx, qy, qx + each, qy + h1)
   px = qx + 14
-  text('section', 14, up(L.t('Pris en compte')), px, qy + 12, c.light)
-  local s = up(L.t('recalcul s\'ils changent'))
-  lab('recalcul s\'ils changent', qx + each - 14 - measure('label', 11, s), qy + 14)
+  local titleW = text('section', 14, up(L.t('Pris en compte')), px, qy + 12, c.light)
+  -- précision à droite du titre : seulement si elle tient (allemand dans une fenêtre étroite, vu en jeu le 23/12/2026)
+  local sw = measure('label', 11, up(L.t('recalcul s\'ils changent')))
+  if titleW + sw + 12 <= each - 28 then lab('recalcul s\'ils changent', qx + each - 14 - sw, qy + 14) end
   local tw = (each - 28 - 15) / 4
   local wet = app.wet and app.wet.state == 'pluie'
   local tilesList = {
@@ -1770,7 +1782,10 @@ local function trackPanels(x, y, w, wide, dry)
     local tx = px + (i - 1) * (tw + 5)
     rect(tx, qy + 36, tx + tw, qy + 78, c.tile)
     lab(t[1], tx + 8, qy + 43, c.grey, 10)
-    text('button', 19, up(t[2]), tx + 8, qy + 56, c.light)
+    -- plus petit s'il dépasse de sa case (« BAGNATO », piste mouillée en italien, vu en jeu le 23/12/2026)
+    local value, size = up(t[2]), 19
+    while size > 11 and measure('button', size, value) > tw - 12 do size = size - 1 end
+    text('button', size, fitted('button', size, value, tw - 10), tx + 8, qy + 56 + math.floor((19 - size) / 2), c.light)
   end
   local stats = p and p.stats
   if stats then
@@ -1827,7 +1842,8 @@ local function kindPage(kind, x, y, w)
   -- à l'étape 1, seulement un calcul à la main
   if not choosing or res then
     local result = res or (e and e.view) or nil
-    cy = cy + resultNotes(kind, (res and q.conditions and q.conditions.bucket) or (e and e.bucket) or bucketOf(app), result, x, cy, w)
+    cy = cy + resultNotes(kind, (res and q.conditions and q.conditions.bucket) or (e and e.bucket) or bucketOf(app), result, x, cy, w,
+      res and q.conditions or nil)
     local leftW = wide and math.floor((w - 8) * 0.53) or w
     local rightW = wide and (w - 8 - leftW) or w
     local hL = changesPanel(kind, e, result, x, cy, leftW, true)
@@ -1884,15 +1900,17 @@ local NO_QUALI = { title = 'Course · avant le calcul', actions = { { label = 'A
 local NO_QUALI_GO = { title = NO_QUALI.title, actions = {} }
 local function noQualiCard(model, x, y, w, dry)
   local c = X.c
-  local h = 150
+  -- hauteur selon le texte : deux lignes en allemand, dont la seconde passait sous le bouton (vu en jeu le 23/12/2026)
+  local body = L.t('La course part d\'un setup de qualification SetupLab validé (au moins une v1). Vos tours avec lui '
+    .. 'donnent votre rythme.')
+  local h = math.max(150, 78 + textBox('text', 13, body, x + 18, y + 78, w - 36, c.soft, true) + 10 + 46)
   if dry then return h end
   panel(x, y, x + w, y + h)
   local px = x + 18
   rect(px, y + 18, px + 4, y + 36, c.warn)
   lab(model.title, px + 12, y + 21, c.warn)
   text('button', 26, up(L.t('Validez d\'abord une qualif')), px, y + 44, c.light)
-  textBox('text', 13, L.t('La course part d\'un setup de qualification SetupLab validé (au moins une v1). Vos tours avec lui '
-    .. 'donnent votre rythme.'), px, y + 78, w - 36, c.soft)
+  textBox('text', 13, body, px, y + 78, w - 36, c.soft)
   local bx = px
   for _, a in ipairs(model.actions) do
     local vis = up(L.t((Skin.split(a.label))))
@@ -1904,7 +1922,8 @@ local function noQualiCard(model, x, y, w, dry)
     tip(a.tip)
     bx = bx + bw + 8
   end
-  if button('Aller à l\'onglet QUALIF###goto_quali', bx, y + h - 46, 200, 32, nil, 14) then X.app.ui.tab = 'Tour rapide' end
+  local gw = math.min(w - (bx - x) - 8, math.max(200, measure('button', 14, up(L.t('Aller à l\'onglet QUALIF'))) + 28))
+  if button('Aller à l\'onglet QUALIF###goto_quali', bx, y + h - 46, gw, 32, nil, 14) then X.app.ui.tab = 'Tour rapide' end
   return h
 end
 
@@ -2232,7 +2251,8 @@ local function racePage(x, y, w)
     end
   end
   local result = res or (e and e.view) or nil
-  cy = cy + resultNotes('race', (res and q.conditions and q.conditions.bucket) or (e and e.bucket) or bucketOf(app), result, x, cy, w)
+  cy = cy + resultNotes('race', (res and q.conditions and q.conditions.bucket) or (e and e.bucket) or bucketOf(app), result, x, cy, w,
+    res and q.conditions or nil)
   local hp = pitPanel(x, cy, w, true)
   if hp > 0 then cy = cy + pitPanel(x, cy, w) + 8 end
   local hs, ht = stintPanel(result, 0, 0, w, true), trafficPanel(result, 0, 0, w, true)
@@ -2743,17 +2763,25 @@ local function settingsPage(x, y, w)
   local cy = y
   if app.ui.message then cy = cy + messageBar(L.t(app.ui.message), x, cy, w, 'info') + 8 end
   -- langue
+  -- langues (décision de Vincent du 23/12/2026 : anglais, français, espagnol, italien, allemand) : boutons à la ligne
+  -- quand la fenêtre est étroite
   lab('Langue', x, cy + 8)
-  local lx = x + 90
-  for _, item in ipairs({ { 'en', 'English' }, { 'fr', 'Français' } }) do
-    local on = app.settings.language == item[1]
-    if button(item[2] .. '###lang_' .. item[1], lx, cy, 120, 28, on and 'primary' or nil, 13) then
-      X.intents.setting = { key = 'language', value = item[1] }
+  local per = math.max(1, math.floor((w - 90 + 8) / 128))
+  local row = 0
+  for i, code in ipairs(L.LANGS) do
+    local col = (i - 1) % per
+    if i > 1 and col == 0 then row = row + 1 end
+    local on = app.settings.language == code
+    if button(L.NAMES[code] .. '###lang_' .. code, x + 90 + col * 128, cy + row * 36, 120, 28, on and 'primary' or nil, 13) then
+      X.intents.setting = { key = 'language', value = code }
     end
     tip(Config.help.language)
-    lx = lx + 128
   end
-  cy = cy + 40
+  cy = cy + 40 + row * 36
+  -- traduction faite par IA : une ligne discrète, dans la langue choisie
+  if Config.machineLanguages[app.settings.language] then
+    cy = cy - 4 + textBox('text', 12, L.t(Config.languageMachine), x + 90, cy - 4, w - 90, c.grey) + 8
+  end
   local half = wide and math.floor((w - 8) / 2) or w
   local proposal = { 'refineInstantFirst', 'refineMinLaps', 'refineMinMinutes', 'refineLaps' }
   local compute = { 'optBudgetEvalsQ', 'optBudgetEvalsC' }
@@ -3614,6 +3642,44 @@ function M.debug(host, app, U)
   return true
 end
 
+-- Liste des langues ouverte par le badge de l'en-tête (décision de Vincent du 23/12/2026) : en haut à droite de la partie
+-- visible du contenu. Deux passes : 'hit' avant la page (les lignes, puis un fond qui ferme la liste au clic, passent
+-- avant les contrôles de la page : ImGui donne le survol au premier élément), 'draw' après (dessinée par-dessus).
+local menuHot
+local function langMenu(pass, w, visH)
+  local app, c = X.app, X.c
+  local okY, scroll = Util.call(X.ui.getScrollY)
+  local top = ((okY and Util.isFinite(scroll)) and scroll or 0) / X.s
+  local rowH, mw = 26, 150
+  for _, code in ipairs(L.LANGS) do mw = math.max(mw, measure('text', 13, L.NAMES[code]) + 44) end
+  local mx, my = math.max(1, w - mw - 2), top + 2 -- bord droit compris dans la page (coupé d'un pixel, vu en jeu)
+  if pass == 'hit' then
+    menuHot = nil
+    for i, code in ipairs(L.LANGS) do
+      X.ui.setCursor(vec(1, scrX(mx), scrY(my + 4 + (i - 1) * rowH)))
+      if X.ui.invisibleButton('###lang_pick_' .. code, bsize(mw, rowH)) then
+        X.intents.setting = { key = 'language', value = code }
+        app.ui.langMenu = nil
+      end
+      if hovered() then menuHot = i end
+    end
+    X.ui.setCursor(vec(1, scrX(0), scrY(top)))
+    if X.ui.invisibleButton('###lang_close', bsize(w, math.max(10, visH - 2))) then app.ui.langMenu = nil end
+    return
+  end
+  local mh = #L.LANGS * rowH + 8
+  rect(mx - 1, my - 1, mx + mw + 1, my + mh + 1, c.blue)
+  rect(mx, my, mx + mw, my + mh, c.panel or c.bar)
+  for i, code in ipairs(L.LANGS) do
+    local ry = my + 4 + (i - 1) * rowH
+    local on = app.settings.language == code
+    if menuHot == i then rect(mx + 2, ry, mx + mw - 2, ry + rowH, c.raised) end
+    if on then rect(mx + 2, ry + 4, mx + 5, ry + rowH - 4, c.blue) end
+    text('mono', 11, code:upper(), mx + 12, ry + (rowH - 14) / 2, on and c.blue or c.grey)
+    text('text', 13, L.NAMES[code], mx + 38, ry + (rowH - 16) / 2, on and c.light or c.light)
+  end
+end
+
 local PAGES = {
   ['Tour rapide'] = function(x, y, w) return kindPage('quali', x, y, w) end,
   ['Course'] = racePage, ['Mémoire'] = memoryPage, ['Mesure'] = measurePage, ['Réglages'] = settingsPage,
@@ -3648,12 +3714,15 @@ function M.main(host, app, intents, U, tabs)
   local margin = narrow and 12 or 16
   ui.setCursor(vec(1, scrX(margin), scrY(top + 8)))
   local body = vec(4, pix((W - 2 * margin + 4) * X.s), math.max(100, pix((H - top - 12) * X.s)))
+  local visH = math.max(100 / X.s, H - top - 12)
   local function content()
     local okB, at = Util.call(ui.getCursor)
     if not (okB and at) then return end
     X.ox, X.oy = at.x, at.y
     local okW, avail = Util.call(ui.availableSpaceX)
     local w = ((okW and Util.isFinite(avail)) and (avail / X.s) or (W - 2 * margin)) - 4
+    local menu = app.ui.langMenu == true
+    if menu then langMenu('hit', w, visH) end
     local y = updateRow(0, 0, w)
     if app.inert or app.discoveryState == 'failed' then
       y = y + messageBar(L.t((X.U.statusLine(app))), 0, y, w, app.inert and 'warn' or 'error') + 8
@@ -3668,6 +3737,7 @@ function M.main(host, app, intents, U, tabs)
     end
     local tab = app.ui.tab
     y = y + (PAGES[tab] or PAGES['Tour rapide'])(0, y, w)
+    if menu then langMenu('draw', w) end
     ui.setCursor(vec(1, scrX(0), scrY(y)))
     ui.dummy(bsize(w, 1))
   end

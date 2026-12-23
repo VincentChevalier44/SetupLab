@@ -375,12 +375,16 @@ tests['NV07 interface course : conditions, chargement de la référence, nombre 
   T.eq(app.perf.errors, 0)
 end
 
--- Langue : badge EN/FR dans l'en-tête, choix dans les réglages ; aide sur chaque réglage modifiable.
+-- Langue : badge de l'en-tête (depuis le 23/12/2026 il ouvre la liste des langues), choix dans les réglages ; aide sur
+-- chaque réglage modifiable.
 tests['NV08 langue au badge, aide de chaque réglage'] = function()
   local h, app = ready({ skin = true })
   T.eq(app.settings.language, 'fr')
   h.click = 'lang_toggle'
   frames(h, 1)
+  T.eq(app.ui.langMenu, true, 'badge : liste des langues ouverte')
+  h.click = 'lang_pick_en'
+  frames(h, 2)
   T.eq(app.settings.language, 'en', 'badge : anglais')
   frames(h, 1)
   T.ok(shownText(h, 'STEP 1 / 4') and shownText(h, 'WHERE DO WE START?'), 'interface en anglais')
@@ -455,6 +459,8 @@ tests['NV10 thème de l\'app : onglets dessinés, interrupteur, boutons du thèm
   T.eq(app.auto, true, 'interrupteur')
   h.click = 'lang_toggle'
   frames(h, 1)
+  h.click = 'lang_pick_en'
+  frames(h, 2)
   T.eq(app.settings.language, 'en', 'badge de langue')
   frames(h, 1)
   T.ok(shownText(h, 'MEASURE'), 'onglets en anglais')

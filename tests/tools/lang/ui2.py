@@ -121,8 +121,8 @@ EN = {
         'Handling on a wet track: modelled, rule, or unchanged (reason on hover).',
     'choisi': 'chosen',
     'D18 : composés secs comparés': 'D18: dry compounds compared',
-    "Slicks, intermédiaires et pluie comparés par le modèle mouillé (H25 à H28) et la fenêtre de température mesurée ; jamais un pneu pluie d'office sur le sec.":
-        'Slicks, intermediates and wets compared by the wet model (H25 to H28) and the measured temperature window; never a wet tyre by default in the dry.',
+    "Slicks, intermédiaires et pluie comparés par le modèle mouillé et la fenêtre de température mesurée ; jamais un pneu pluie d'office sur le sec.":
+        'Slicks, intermediates and wets compared by the wet model and the measured temperature window; never a wet tyre by default in the dry.',
     'Aides (antipatinage, ABS)': 'Aids (traction control, ABS)',
     'Aides au pilote, non modélisées.': 'Driver aids, not modelled.',
     "Niveaux plus stricts de %s cran(s) (réglage « Pluie : niveaux d'aide en plus ») ; sens lu dans la table de la voiture.":

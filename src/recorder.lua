@@ -272,11 +272,15 @@ local function buildLap(rec, signatureEnd, context, familyEnd)
   elseif s.absOn > 0 or s.absOff > 0 then
     lap.absActive = s.absOn > 0
   end
-  -- tour de transition météo (audit R05 du 21/12/2026) : compté par AC, jamais pour calibrer ni comparer
-  local share = s.waterCount > 0 and s.waterWet / s.waterCount or nil
-  local edge = K.recorderTransitionShare
-  if (share and share >= edge and share <= 1 - edge) or (s.bucketWet > 0 and s.bucketDry > 0) then
-    lap.transition, lap.wetShare = true, share
+  -- tour de transition météo (audit R05 du 21/12/2026) : compté par AC, jamais pour calibrer ni comparer. Jugé sur l'état
+  -- de toute la piste, au fil du tour : passage de sec à mouillé (ou l'inverse), ou forte variation d'humidité ou d'eau.
+  -- Jamais sur l'eau sous les pneus (23/12/2026, signalé par un joueur) : flaques et trajectoire qui sèche la font varier
+  -- d'un endroit à l'autre à chaque tour, et tous les tours d'une pluie stable étaient refusés depuis la 2.0.6.1.
+  lap.wetShare = s.waterCount > 0 and s.waterWet / s.waterCount or nil
+  local step = K.recorderTransitionStep
+  if (s.bucketWet > 0 and s.bucketDry > 0) or (s.wetnessMax or 0) - (s.wetnessMin or 0) >= step
+      or (s.trackWaterMax or 0) - (s.trackWaterMin or 0) >= step then
+    lap.transition = true
     if reason == nil then reason = M.WEATHER_REASON end
   end
   if reason == nil and lap.v[1] < K.recorderMinStartSpeed then reason = 'départ arrêté' end
@@ -771,6 +775,14 @@ function M.update(rec, host, now, signatureFn, context)
   local cond = context.conditions
   if cond then
     if cond.bucket == 'pluie' then s.bucketWet = s.bucketWet + 1 else s.bucketDry = s.bucketDry + 1 end
+    -- humidité et eau de toute la piste (jeu, 0 à 1) : plus petite et plus grande valeur du tour
+    local wetness, water = cond.wetness, cond.water
+    if Util.isFinite(wetness) then
+      s.wetnessMin, s.wetnessMax = min(s.wetnessMin or wetness, wetness), max(s.wetnessMax or wetness, wetness)
+    end
+    if Util.isFinite(water) then
+      s.trackWaterMin, s.trackWaterMax = min(s.trackWaterMin or water, water), max(s.trackWaterMax or water, water)
+    end
   end
   if straight then
     win.n = win.n + 1

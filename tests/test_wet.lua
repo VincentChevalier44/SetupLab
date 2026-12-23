@@ -13,9 +13,11 @@ local tests = {}
 
 local TRUTH = { mu = 0.97, power = 0.99, drag = 1.01, lift = 1.0, brake = 1.0 }
 
-local function boot(carId, trackId)
-  local h = Fake.new({ car = require('fixtures/cars/' .. (carId or 'lamborghini_huracan_gt3_evo2')),
-    track = require('fixtures/tracks/' .. (trackId or 'monza')) })
+local function boot(carId, trackId, opts)
+  local o = { car = require('fixtures/cars/' .. (carId or 'lamborghini_huracan_gt3_evo2')),
+    track = require('fixtures/tracks/' .. (trackId or 'monza')) }
+  for key, value in pairs(opts or {}) do o[key] = value end
+  local h = Fake.new(o)
   Fake.install(h)
   assert(loadfile(PY.appDir .. '/SetupLab.lua'))()
   local app = rawget(_G, 'SETUPLAB').app
@@ -410,6 +412,106 @@ tests['PL08 interface sous la pluie : alerte, section Pluie, aides, 360 et 900 p
     T.eq(app.perf.errors, 0)
   end
   h.width, h.openSections = 520, nil
+end
+
+-- Signalé par un joueur (23/12/2026) : sous une pluie stable, aucun tour ne comptait depuis la 2.0.6.1. Flaques et trajectoire
+-- qui sèche : une partie seulement du tour a plus de 0,1 mm d'eau sous les pneus, à chaque tour. L'état de toute la piste, lui,
+-- ne change pas.
+tests['PL09 pluie stable, 30, 50 ou 70 % du tour dans l\'eau : tours valides ; météo qui change pendant le tour : refusés'] = function()
+  local Recorder = require('src/recorder')
+  local h, app = boot()
+  T.ok(waitFor(h, function() return app.discoveryState == 'done' end))
+  local profile = drivenProfile(app)
+  -- each : appelée avant chaque image avec la position sur le tour (0 à 1)
+  local function laps(n, each)
+    local before = app.recorder.finished
+    for _ = 1, 60000 do
+      each(h.car.splinePosition or 0)
+      frames(h, 1, profile)
+      if app.recorder.finished >= before + n then return app.recorder.laps.last end
+    end
+    return nil
+  end
+  local function puddles(share, wetness, water)
+    return function(p) rain(h, wetness, water, (p * 10) % 1 < share and 0.0008 or 0.00002) end
+  end
+  rain(h, 0.6, 0.3, 0.0008)
+  refresh(h, app)
+  T.eq(app.wet.state, 'pluie')
+  T.ok(laps(1, puddles(0.5, 0.6, 0.3)), 'premier tour (sortie des stands)')
+  for _, share in ipairs({ 0.3, 0.5, 0.7 }) do
+    local lap = laps(1, puddles(share, 0.6, 0.3))
+    T.ok(lap and lap.valid, share .. ' : tour valide ; ' .. tostring(lap and lap.reason))
+    T.eq(lap.bucket, 'pluie')
+    T.eq(lap.transition, nil)
+    T.near(lap.wetShare, share, 0.12, 'part du tour dans l\'eau relevée')
+  end
+  -- séchage lent, bien plus petit que le pas : toujours valide
+  local lap = laps(1, function(p) puddles(0.5, 0.6 - 0.1 * p, 0.3 - 0.05 * p)(p) end)
+  T.ok(lap and lap.valid, 'séchage lent : ' .. tostring(lap and lap.reason))
+  -- averse pendant le tour, la piste reste « pluie » : refusé
+  laps(1, puddles(0.5, 0.3, 0.2))
+  lap = laps(1, function(p) puddles(0.5, 0.3 + 0.6 * p, 0.2 + 0.4 * p)(p) end)
+  T.ok(lap and not lap.valid and lap.transition, 'averse pendant le tour')
+  T.eq(lap.reason, Recorder.WEATHER_REASON)
+  -- de mouillé à sec pendant le tour (l'état tient plus de 20 s) : refusé
+  laps(1, puddles(0.5, 0.2, 0.1))
+  lap = laps(1, function(p) rain(h, p < 0.4 and 0.2 or 0.02, p < 0.4 and 0.1 or 0, 0) end)
+  T.eq(app.wet.state, 'sec', 'piste sèche en fin de tour')
+  T.ok(lap and not lap.valid, 'de mouillé à sec')
+  T.eq(lap.reason, Recorder.WEATHER_REASON)
+  T.eq(app.perf.errors, 0)
+end
+
+-- L'alerte pluie renvoyait à une « section Pluie » absente du tableau de bord, avec des références internes (H25 à H28) :
+-- l'état de la piste et la règle des aides sont dits avec le résultat.
+tests['PL10 tableau de bord sous la pluie : piste et aides dites avec le résultat, aucune référence interne'] = function()
+  local expected = { fr = { 'Setup pluie : composé', 'Piste : humidité 100 %', 'Antipatinage : ', 'ABS : ' },
+    en = { 'Wet setup: compound', 'Track: wetness 100 %', 'Traction control: ', 'ABS: ' },
+    es = { 'Setup de lluvia: compuesto', '100 %', 'ABS: ' }, it = { 'Setup da bagnato: mescola', '100 %', 'ABS: ' },
+    de = { 'Regen-Setup: Mischung', '100 %', 'ABS: ' } }
+  for _, lang in ipairs({ 'fr', 'en', 'es', 'it', 'de' }) do
+    local h, app = boot('whk_dtm_2026', nil, { skin = true, lang = lang,
+      stored = { ['setuplab:data'] = 'setuplab-store 1|settings#language=s:' .. lang } })
+    T.ok(waitFor(h, function() return app.discoveryState == 'done' end))
+    rain(h, 1, 1)
+    refresh(h, app)
+    app.settings.optBudgetEvalsQ = 40
+    app.handleIntents({ qualiStart = true })
+    T.ok(waitFor(h, function() return app.quali and app.quali.state ~= 'running' end))
+    T.eq(app.quali.state, 'done', tostring(app.quali.error))
+    frames(h, 2)
+    for _, fragment in ipairs(expected[lang]) do
+      T.ok(shown(h, fragment), lang .. ' : « ' .. fragment .. ' » affiché')
+    end
+    for _, s in ipairs(h.texts) do
+      s = tostring(s)
+      T.ok(not s:find('%(H%d') and not s:find('H25', 1, true), lang .. ' : référence interne affichée : ' .. s)
+      T.ok(not s:find('section Pluie', 1, true) and not s:find('Rain section', 1, true), lang .. ' : renvoi à une section absente')
+    end
+    T.eq(app.perf.errors, 0)
+  end
+end
+
+-- Lignes pluie d'un résultat, avec le glissement admis (mots français sans accent, que le contrôle du français ne voit pas).
+tests['PL11 lignes pluie du résultat traduites en entier, glissement admis compris'] = function()
+  local Ui, L = require('src/ui'), require('src/i18n')
+  local before = L.lang
+  local r = { calibrated = true, compound = { name = 'R' },
+    aids = { TRACTION_CONTROL = { from = 3, to = 5, slipFrom = 0.12, slipTo = 0.09 }, ABS = { from = 2, to = 4 } } }
+  for _, lang in ipairs(L.LANGS or { 'en', 'fr' }) do
+    L.set(lang)
+    local notes = Ui.resultNotes('quali', 'pluie', r, { wetness = 0.8, water = 0.3, waterMm = 0.4 })
+    T.eq(#notes, 4, 'composé, piste, antipatinage, ABS')
+    for _, n in ipairs(notes) do
+      local s = L.t(n.text)
+      for _, word in ipairs({ 'glissement', 'pluie', 'Piste', 'humidité', 'Antipatinage', 'composé' }) do
+        T.ok(lang == 'fr' or not s:find(word, 1, true), lang .. ' : reste du français : ' .. s)
+      end
+    end
+    T.ok(L.t(notes[3].text):find('0.12 -> 0.09', 1, true), lang .. ' : glissement avant et après')
+  end
+  L.set(before)
 end
 
 return tests

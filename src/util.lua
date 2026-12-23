@@ -262,6 +262,19 @@ function M.versionInName(name, genre, wet)
   return v and tonumber(v) or nil
 end
 
+-- Numéro de version d'un nom de fichier écrit dans n'importe quelle langue : words = { code = { quali, race, wet } }
+-- (Config.fileWords), key = 'quali' ou 'race'. Le nom n'est mis en minuscules qu'une fois (cinq langues depuis le
+-- 23/12/2026 : jusqu'à 2 000 fichiers lus par découverte).
+function M.versionInWords(name, words, key)
+  local s = '_' .. tostring(name):lower()
+  for _, w in pairs(words) do
+    local genre, wet = tostring(w[key]):lower(), tostring(w.wet or 'Pluie'):lower()
+    local v = s:match('_' .. genre .. '_v(%d+)[%._%-]') or s:match('_' .. genre .. '_' .. wet .. '_v(%d+)[%._%-]')
+    if v then return tonumber(v) end
+  end
+  return nil
+end
+
 -- Texte UTF-8 bien formé (noms de dossiers Windows : toujours de l'Unicode valide).
 function M.isUtf8(s)
   local i, n = 1, #s

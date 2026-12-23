@@ -38,7 +38,7 @@ GLUE_NETWORK = {'web'}
 
 # Rôles (D5). Le noyau pur ne lit aucune API ; les modules d'E/S reçoivent l'hôte injecté.
 CORE = {'util', 'config', 'bridge_layout', 'track_model', 'car_model', 'setup_space', 'laptime_sim', 'stint_sim', 'ers', 'ers_plan', 'ers_map', 'explain',
-        'optimizer', 'calibration', 'i18n', 'lang_en'}
+        'optimizer', 'calibration', 'i18n', 'lang_en', 'lang_es', 'lang_it', 'lang_de'}
 IO = {'caps', 'datasource', 'recorder', 'exporter', 'store', 'updater', 'companion'}
 UI = {'ui', 'skin', 'dash', 'window'}
 
@@ -304,7 +304,7 @@ class Checker:
             if line != line.rstrip():
                 self.errors.append(f'{self.path.name}:{number}: trailing whitespace')
             # dictionnaire généré de l'interface anglaise (tests/tools/gen_lang.py) : lignes longues permises
-            if len(line) > MAX_LINE and self.path.name != 'lang_en.lua':
+            if len(line) > MAX_LINE and self.path.name not in ('lang_en.lua', 'lang_es.lua', 'lang_it.lua', 'lang_de.lua'):
                 self.errors.append(f'{self.path.name}:{number}: line longer than {MAX_LINE}')
             if TEXT_FORBIDDEN.search(line):
                 self.errors.append(f'{self.path.name}:{number}: TODO/FIXME/XXX forbidden (§0.2)')

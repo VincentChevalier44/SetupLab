@@ -289,8 +289,10 @@ local function fileBase(kind, bucket)
   local words = fileWords()
   local base = custom ~= '' and custom or Config.fileDefaultName
   local low = base:lower()
+  -- le nom finit déjà par le genre : en français, en anglais ou dans la langue choisie seulement (« Porsche_Carrera »
+  -- n'est pas un setup de course pour un joueur en anglais, 23/12/2026)
   local has = false
-  for _, w in pairs(Config.fileWords) do
+  for _, w in ipairs({ Config.fileWords.fr, Config.fileWords.en, words }) do
     local genre = w[kind]:lower()
     has = has or low == genre or low:sub(-#genre - 1) == '_' .. genre
   end
@@ -2710,9 +2712,8 @@ local function qualiFiles()
     if names then
       for i = 1, math.min(#names, K.scanMaxFiles) do
         local name = names[i]
-        local version, trial = nil, false
+        local version, trial = Util.versionInWords(name, Config.fileWords, 'quali'), false
         for _, w in pairs(Config.fileWords) do
-          version = version or Util.versionInName(name, w.quali, w.wet)
           trial = trial or tostring(name):find('_' .. w.trial .. '%.ini$') ~= nil
         end
         if version then candidates[#candidates + 1] = { file = tostring(name), version = version, trial = trial } end
@@ -4330,10 +4331,8 @@ local function lastVersionOnDisk(kind)
   if not list then return 0 end
   local top = 0
   for i = 1, math.min(#list, K.scanMaxFiles) do
-    for _, w in pairs(Config.fileWords) do
-      local v = Util.versionInName(list[i], w[kind], w.wet)
-      if v and v > top then top = v end
-    end
+    local v = Util.versionInWords(list[i], Config.fileWords, kind)
+    if v and v > top then top = v end
   end
   -- version gardée en mémoire dont le fichier a disparu (journal du 29/10/2026 : v12 en mémoire, fichier absent, nouvel
   -- essai numéroté v12) : son numéro n'est pas repris

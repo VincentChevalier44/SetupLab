@@ -204,7 +204,7 @@
 
 <header class="top">
   <div class="inner">
-    <span class="badge">Version 1.0 — bêta 2.0.6.1</span>
+    <span class="badge">Version 1.0 — bêta 2.0.7</span>
     <p class="switch"><a href="notice.html" hreflang="en">English version</a></p>
     <h1>SetupLab — notice d'utilisation</h1>
     <p class="lead">L'app Custom Shaders Patch qui calcule, explique et affine vos setups dans Assetto Corsa, en se calant sur vos propres tours.</p>
@@ -258,7 +258,7 @@
   <h2>2. Installation</h2>
   <ol>
     <li>Prérequis : Assetto Corsa avec <strong>Custom Shaders Patch 0.2.11</strong> (la version gratuite, installée par Content Manager) ou plus récent, previews payantes comprises.</li>
-    <li>Décompresser l'archive <code>SetupLab-1.0.0-beta.2.0.6.1.zip</code> dans <code>assettocorsa/apps/lua/</code> : elle contient déjà le dossier <code>SetupLab/</code>. Au final, <code>assettocorsa/apps/lua/SetupLab/</code> contient <code>SetupLab.lua</code> et <code>manifest.ini</code> (pas de dossier <code>SetupLab</code> dans un autre <code>SetupLab</code>). Pour mettre à jour : fermer Assetto Corsa, <strong>supprimer l'ancien dossier <code>apps/lua/SetupLab</code></strong>, puis décompresser la nouvelle archive. Vos réglages, la mémoire des circuits et vos setups sont gardés : ils sont rangés hors de ce dossier. Depuis la 1.5.4, SetupLab peut aussi se mettre à jour lui-même (voir plus bas).</li>
+    <li>Décompresser l'archive <code>SetupLab-1.0.0-beta.2.0.7.zip</code> dans <code>assettocorsa/apps/lua/</code> : elle contient déjà le dossier <code>SetupLab/</code>. Au final, <code>assettocorsa/apps/lua/SetupLab/</code> contient <code>SetupLab.lua</code> et <code>manifest.ini</code> (pas de dossier <code>SetupLab</code> dans un autre <code>SetupLab</code>). Pour mettre à jour : fermer Assetto Corsa, <strong>supprimer l'ancien dossier <code>apps/lua/SetupLab</code></strong>, puis décompresser la nouvelle archive. Vos réglages, la mémoire des circuits et vos setups sont gardés : ils sont rangés hors de ce dossier. Depuis la 1.5.4, SetupLab peut aussi se mettre à jour lui-même (voir plus bas).</li>
     <li>En jeu, ouvrir <strong>SetupLab</strong> depuis la barre d'apps ou l'écran de setup. Trois autres fenêtres existent : <strong>SetupLab Track</strong> (la même interface, ouverte depuis la barre d'apps en roulant : en course, on part sur la grille), <strong>SetupLab Overlay</strong> (en piste) et <strong>SetupLab Debug</strong> (diagnostic).</li>
   </ol>
     <h3>Mise à jour en jeu</h3>
@@ -269,12 +269,13 @@
 
 <section id="langue">
   <h2>3. Langue</h2>
-  <p>SetupLab s'affiche en <strong>anglais par défaut</strong>. Le badge <span class="btn plain">EN</span> / <span class="btn plain">FR</span> en haut de la fenêtre passe d'une langue à l'autre ; le choix est aussi dans l'onglet <strong>RÉGLAGES</strong>, et il est gardé d'une séance à l'autre.</p>
+  <p>SetupLab s'affiche en <strong>anglais par défaut</strong>. Le badge de langue en haut de la fenêtre (<span class="btn plain">EN</span>) ouvre la liste : English, Français, Español, Italiano, Deutsch. Le choix est aussi dans l'onglet <strong>RÉGLAGES</strong>, et il est gardé d'une séance à l'autre.</p>
   <ul>
     <li>Tout change de langue : menus, boutons, messages, aides au survol, annonces à l'écran, overlay et fenêtre de diagnostic. Un message déjà affiché change aussi.</li>
-    <li>Les <strong>noms des nouveaux fichiers</strong> suivent la langue : <code>SetupLab_Qualif_v1.ini</code> en français, <code>SetupLab_Quali_v1.ini</code> en anglais. Les fichiers déjà écrits dans l'autre langue restent reconnus (numéros de version, mémoire du circuit, rangement).</li>
+    <li>Les <strong>noms des nouveaux fichiers</strong> suivent la langue : <code>SetupLab_Qualif_v1.ini</code> en français, <code>SetupLab_Quali_v1.ini</code> en anglais (les cinq langues sont dans <a href="#fichiers">Fichiers et noms</a>). Les fichiers déjà écrits dans une autre langue restent reconnus (numéros de version, mémoire du circuit, rangement).</li>
+    <li>Les traductions en espagnol, en italien et en allemand sont faites par IA. Si vous voyez une erreur, signalez-la sur <a href="https://github.com/VincentChevalier44/SetupLab/issues">GitHub</a>.</li>
   </ul>
-  <div class="tip">En passant de la bêta 1.4 à la 1.5, SetupLab s'ouvre en anglais : un clic sur le badge le remet en français.</div>
+  <div class="tip">En passant de la bêta 1.4 à la 1.5, SetupLab s'ouvre en anglais : le badge de langue le remet en français.</div>
 </section>
 
 <section id="demarrage">
@@ -434,7 +435,7 @@
 
 <section id="pluie">
   <h2>16. Pluie</h2>
-  <p>La pluie de CSP, et celle de Pure, qui passe par CSP, est lue directement. Dès que la piste mouille, chaque calcul propose un <strong>setup pluie</strong> : composé choisi entre slicks, intermédiaires et pneus pluie ; pressions pour des pneus plus froids ; aileron et réglages optimisés avec l'adhérence mouillée ; antipatinage et ABS plus stricts. Les tours mouillés calibrent un modèle à part du sec. La piste ne passe du sec à la pluie (ou l'inverse) que si le nouvel état dure 20 secondes : une eau lue un instant ne fait plus basculer les setups.</p>
+  <p>La pluie de CSP, et celle de Pure, qui passe par CSP, est lue directement. Dès que la piste mouille, chaque calcul propose un <strong>setup pluie</strong> : composé choisi entre slicks, intermédiaires et pneus pluie ; pressions pour des pneus plus froids ; aileron et réglages optimisés avec l'adhérence mouillée ; antipatinage et ABS plus stricts. Les tours mouillés calibrent un modèle à part du sec. Un tour pendant lequel toute la piste sèche ou se mouille est chronométré, mais ne sert pas à la calibration. La piste ne passe du sec à la pluie (ou l'inverse) que si le nouvel état dure 20 secondes : une eau lue un instant ne fait plus basculer les setups.</p>
   <p><strong>Pneus de qualification</strong> : sur piste sèche, un setup de qualification prend le composé le plus tendre de la gamme montée (hypersoft, ultrasoft, supersoft, puis soft). Un composé refusé avec « Modifier… », ou imposé dans les réglages, passe avant.</p>
 </section>
 
@@ -472,6 +473,10 @@
   </table>
   </div>
   <ul>
+    <li>En espagnol, en italien et en allemand, les mots sont :
+      <code>Clasif</code>, <code>Carrera</code>, <code>Lluvia</code>, <code>prueba</code> ;
+      <code>Qualifica</code>, <code>Gara</code>, <code>Pioggia</code>, <code>prova</code> ;
+      <code>Quali</code>, <code>Rennen</code>, <code>Regen</code>, <code>test</code>. Exemple : <code>SetupLab_Carrera_Lluvia_v3.ini</code>.</li>
     <li>Les numéros de version continuent d'une séance à l'autre sur le même circuit, quelle que soit la langue.</li>
     <li>Le champ <strong>Nom du setup</strong> remplace « SetupLab ». Les accents et les espaces sont retirés ; le genre n'est pas répété si votre nom finit déjà par lui.</li>
     <li><strong>Votre meilleur tour</strong> (chrono d'AC) s'ajoute à la fin du nom d'une version de qualification gardée (<code>SetupLab_Qualif_v2_1.41.792.ini</code>), voiture arrêtée, jamais en roulant.</li>
@@ -508,8 +513,8 @@
     <p>L'onglet RÉGLAGES donne la raison de chacun au survol : effet transitoire hors du modèle, rugosité de la piste pas encore mesurée, réglage défini par le script de la voiture…</p>
   </details>
   <details>
-    <summary>Comment remettre l'app en français ?</summary>
-    <p>Un clic sur le badge <strong>EN</strong> en haut de la fenêtre, ou l'onglet SETTINGS, « Français ».</p>
+    <summary>Comment changer la langue de l'app ?</summary>
+    <p>Cliquez sur le badge de langue (<strong>EN</strong>) en haut de la fenêtre, puis choisissez « Français » dans la liste ; ou passez par l'onglet SETTINGS, « Language ».</p>
   </details>
   <details>
     <summary>Comment signaler un problème ?</summary>
@@ -532,7 +537,7 @@
 
 <footer>
   <div class="inner">
-    SetupLab 1.0 — bêta 2.0.6.1 (<code>1.0.0-beta.2.0.6.1</code>) · Licence MIT ·
+    SetupLab 1.0 — bêta 2.0.7 (<code>1.0.0-beta.2.0.7</code>) · Licence MIT ·
     <a href="https://github.com/VincentChevalier44/SetupLab">github.com/VincentChevalier44/SetupLab</a><br>
     Assetto Corsa est une marque de Kunos Simulazioni. SetupLab est un projet indépendant.
   </div>

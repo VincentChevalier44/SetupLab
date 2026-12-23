@@ -8,7 +8,7 @@ local M = {}
 M.appName = 'SetupLab'
 -- Première bêta publique (décision de Vincent du 22/10/2026 : « on la présentera comme la version bêta numéro
 -- un, v1.0 ») ; les versions 1.0.0 à 1.7.0 d'avant étaient internes (CHANGELOG.md).
-M.version = '1.0.0-beta.2.0.6.1'
+M.version = '1.0.0-beta.2.0.7'
 M.milestone = 'J0 à J8 (qualification, course, mesure, DRS, ERS, interface, persistance), chargement dans la voiture, affinage, pluie, '
   .. 'activation, mémoire du circuit, validation avant enregistrement, vos temps réels, vos retouches gardées'
 M.schemaVersion = 1   -- version du format de stockage (§13) ; une version plus récente est ignorée
@@ -63,10 +63,22 @@ M.fileWords = {
     default = 'SetupLab_Defaut' },
   en = { quali = 'Quali', race = 'Race', wet = 'Wet', trial = 'trial', backup = 'SetupLab_Before_load_',
     default = 'SetupLab_Default' },
+  -- espagnol, italien, allemand (décision de Vincent du 23/12/2026 : dans la langue, sans accents)
+  es = { quali = 'Clasif', race = 'Carrera', wet = 'Lluvia', trial = 'prueba', backup = 'SetupLab_Antes_de_cargar_',
+    default = 'SetupLab_Por_defecto' },
+  it = { quali = 'Qualifica', race = 'Gara', wet = 'Pioggia', trial = 'prova', backup = 'SetupLab_Prima_del_caricamento_',
+    default = 'SetupLab_Predefinito' },
+  de = { quali = 'Quali', race = 'Rennen', wet = 'Regen', trial = 'test', backup = 'SetupLab_Vor_dem_Laden_',
+    default = 'SetupLab_Standard' },
 }
 function M.fileWordsFor(lang)
-  return M.fileWords[lang == 'fr' and 'fr' or 'en']
+  return M.fileWords[lang] or M.fileWords.en
 end
+
+-- Ligne discrète sous le choix de la langue, en espagnol, italien et allemand seulement (décision de Vincent du
+-- 23/12/2026 : dire que la traduction est faite par IA, corrections bienvenues).
+M.languageMachine = 'Traduction faite par IA. Une erreur ? Signalez-la sur GitHub.'
+M.machineLanguages = { es = true, it = true, de = true }
 
 -- Effets d'un setup proposé, validés un par un (décision de Vincent du 26/10/2026 : « au lieu de valider une fois
 -- globalement le setup, il va le valider un par un chaque effet ») : groupes de réglages par genre de variable
@@ -155,8 +167,9 @@ M.settings = {
   -- 17/12/2026 : fenêtre de 0,75 à 1,5, overlay de 0,5 à 1,5, par pas de 0,05)
   { key = 'textScale', kind = 'number', default = 0.85, min = 0.5, max = 1.5, label = 'Taille du texte de la fenêtre' },
   { key = 'overlayScale', kind = 'number', default = 0.85, min = 0.5, max = 1.5, label = 'Taille de l\'overlay' },
-  -- langue (décision de Vincent du 26/10/2026 : anglais par défaut, français au choix)
-  { key = 'language', kind = 'enum', values = { 'en', 'fr' }, default = 'en', label = 'Langue' },
+  -- langue (décisions de Vincent du 26/10/2026 : anglais par défaut, français au choix ; du 23/12/2026 : puis espagnol,
+  -- italien et allemand)
+  { key = 'language', kind = 'enum', values = { 'en', 'fr', 'es', 'it', 'de' }, default = 'en', label = 'Langue' },
 }
 
 M.byKey = {}
@@ -557,10 +570,11 @@ M.K = {
   maxWheelsOutside = 2,       -- plus de 2 roues hors piste : sortie
   exportLapStepM = 5,         -- pas du tour exporté (m)
   recorderMinStartSpeed = 5,  -- premier échantillon plus lent : départ arrêté (m/s)
-  -- tour de transition météo (audit R05 du 21/12/2026) : eau sous les pneus au-delà de 0,1 mm sur une part du tour
-  -- entre 10 et 90 %, ou état de la piste (sec / pluie) changé pendant le tour : chrono d'AC gardé, jamais calibration
+  -- tour de transition météo (audit R05 du 21/12/2026, revu le 23/12) : état de la piste (sec / pluie) changé pendant le
+  -- tour, ou humidité ou eau de toute la piste (0 à 1) qui varie d'au moins recorderTransitionStep : chrono d'AC gardé,
+  -- jamais calibration. L'eau sous les pneus (part du tour au-delà de 0,1 mm) est relevée, mais ne refuse aucun tour
   recorderWetWaterM = 0.0001,
-  recorderTransitionShare = 0.1,
+  recorderTransitionStep = 0.25,
   recorderTimeTolerance = 0.1,  -- écart toléré entre temps officiel et chrono relevé avant la ligne (s)
   recorderTimeFrameMargin = 0.02, -- s ajoutées à la durée de l'image du passage de ligne (tolérance du temps officiel)
   recorderTimeWait = 1,       -- attente maximale d'un temps officiel à jour (s)

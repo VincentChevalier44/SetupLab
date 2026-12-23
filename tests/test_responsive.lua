@@ -20,7 +20,10 @@ local L = require('src/i18n')
 
 local tests = {}
 
-local STORE = { en = 'setuplab-store 1|settings#language=s:en', fr = 'setuplab-store 1|settings#language=s:fr' }
+local STORE = {}
+for _, lang in ipairs({ 'en', 'fr', 'es', 'it', 'de' }) do
+  STORE[lang] = 'setuplab-store 1|settings#language=s:' .. lang
+end
 local TABS = { 'Tour rapide', 'Course', 'Mémoire', 'Mesure', 'Réglages', 'Capacités', 'Aide' }
 -- 1920 × 390 : fenêtre basse, 260 px virtuels de haut à la taille 1,5 (ajout v4 du 17/12/2026)
 local SIZES = { { 390, 390 }, { 663, 646 }, { 760, 700 }, { 1100, 900 }, { 1920, 1000 }, { 1920, 390 } }
@@ -197,7 +200,8 @@ local function allPages(h, app, lang, state)
   T.eq(app.perf.errors, 0, lang .. ' ' .. state .. ' : aucune erreur de dessin')
 end
 
-for _, lang in ipairs({ 'fr', 'en' }) do
+-- Espagnol, italien, allemand (décision de Vincent du 23/12/2026) : la même vérification, textes souvent plus longs.
+for _, lang in ipairs({ 'fr', 'en', 'es', 'it', 'de' }) do
   tests['RSP01 LOCK_RESPONSIVE_SETUPLAB_206 (' .. lang .. ') : pages nettes et sans débordement de 390 à 1920 px (v5)'] = function()
     local Dash = require('src/dash')
     T.near(Dash.windowScale(663, 0.85), 0.85, 1e-9, 'v5 : 0,85 dans la fenêtre de départ')

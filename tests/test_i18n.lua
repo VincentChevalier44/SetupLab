@@ -10,13 +10,17 @@ local Sim = require('src/laptime_sim')
 local Fake = require('fakehost')
 
 local TRUTH = { mu = 0.96, power = 0.98, drag = 1.02, lift = 1.0, brake = 1.0 }
-local EN_STORE = 'setuplab-store 1|settings#refineMinLaps=0|settings#language=s:en'
+local function store(lang)
+  return 'setuplab-store 1|settings#refineMinLaps=0|settings#language=s:' .. lang
+end
 
 local tests = {}
 
-local function boot(carId, session)
+-- lang : langue de l'interface (anglais par défaut ; espagnol, italien, allemand depuis le 23/12/2026)
+local function boot(carId, session, lang)
   local h = Fake.new({ car = require('fixtures/cars/' .. (carId or 'lamborghini_huracan_gt3_evo2')),
-    track = require('fixtures/tracks/monza'), stored = { ['setuplab:data'] = EN_STORE }, lang = 'en', skin = true })
+    track = require('fixtures/tracks/monza'), stored = { ['setuplab:data'] = store(lang or 'en') }, lang = lang or 'en',
+    skin = true })
   h.sim.raceSessionType = session or 2
   h.hover, h.openSections = true, true
   h.shown = {}
@@ -126,11 +130,13 @@ local function report(name)
   return #list
 end
 
-tests['EN01 parcours complet en anglais (affinage, essai, tri, validation, overlay, mémoire, course, réglages)'] = function()
+-- Parcours complet dans une langue : affinage, essai, tri, validation, overlay, mémoire, course, réglages ; renvoie le
+-- nombre de textes non traduits.
+local function fullFlow(lang, name)
   L.misses, L.unmatched = {}, {}
   L.reset()
-  local h, app = boot()
-  T.eq(app.settings.language, 'en')
+  local h, app = boot(nil, nil, lang)
+  T.eq(app.settings.language, lang)
   render(h)
   T.ok(waitFor(h, function() return app.discoveryState == 'done' end), 'discovery')
   app.settings.compoundChoice = app.discovery.compoundIndex
@@ -215,26 +221,71 @@ tests['EN01 parcours complet en anglais (affinage, essai, tri, validation, overl
     for _, e in ipairs(Util.logEntries(app.log)) do
       if e.level ~= 'INFO' and seen < 4 then
         seen = seen + 1
-        PY.note('EN01 erreur ' .. seen, e.code .. ' : ' .. e.text)
+        PY.note(name .. ' erreur ' .. seen, e.code .. ' : ' .. e.text)
       end
     end
   end
   T.eq(app.perf.errors, 0)
   -- textes réellement affichés (dessinés sans passer par L.t compris) : aucun en français, aucun trou laissé
-  local bilingual = { ['FRANÇAIS'] = true, ['Français'] = true }
+  -- noms des langues, écrits dans leur langue (en capitales sur les boutons), codes du badge (« DE »), et l'aide du
+  -- badge qui les cite
+  local bilingual = { CALIBRATION = true } -- code du journal (fenêtre Debug), le même dans toutes les langues
+  for _, code in ipairs(L.LANGS) do
+    bilingual[L.NAMES[code]] = true
+    bilingual[code:upper()] = true
+    bilingual[L.NAMES[code]:upper():gsub('ç', 'Ç'):gsub('ñ', 'Ñ')] = true
+  end
   local seen, shown = {}, 0
   for _, s in ipairs(h.shown) do
     if type(s) == 'string' and not seen[s] and not bilingual[s] and not s:find('Langue', 1, true)
-        and (L.looksFrench(s) or s:find('{%d}') or s:find('%s', 1, true)) then
+        and not s:find('English, Français, Español', 1, true)
+        and (L.looksFrenchIn(lang, s) or s:find('{%d}') or s:find('%s', 1, true)) then
       seen[s] = true
       shown = shown + 1
-      PY.note('EN01 affiché ' .. shown, s)
+      PY.note(name .. ' affiché ' .. shown, s)
     end
   end
   T.eq(shown, 0, 'textes affichés en français')
-  local n = report('EN01')
+  -- mots français sans accent, que le détecteur ne voit pas (« glissement admis », 23/12/2026)
+  local leftover = L.frenchWords(require('src/lang_' .. lang))
+  for _, s in ipairs(h.shown) do
+    local word = type(s) == 'string' and not seen[s] and not bilingual[s] and leftover(s) or nil
+    if word then
+      seen[s] = true
+      shown = shown + 1
+      PY.note(name .. ' mot français ' .. shown, word .. ' : ' .. s)
+    end
+  end
+  T.eq(shown, 0, 'mots français affichés')
+  local n = report(name)
   L.misses, L.unmatched = nil, nil
-  T.eq(n, 0, 'tout est traduit')
+  return n, h, app
+end
+
+tests['EN01 parcours complet en anglais (affinage, essai, tri, validation, overlay, mémoire, course, réglages)'] = function()
+  T.eq((fullFlow('en', 'EN01')), 0, 'tout est traduit')
+end
+
+-- Espagnol, italien, allemand (décision de Vincent du 23/12/2026) : le même parcours, rien en français ; les setups
+-- enregistrés portent les mots de la langue (sans accents).
+for _, item in ipairs({ { 'es', 'LG01' }, { 'it', 'LG02' }, { 'de', 'LG03' } }) do
+  local lang, id = item[1], item[2]
+  tests[id .. ' parcours complet en ' .. L.NAMES[lang] .. ' (affinage, essai, tri, validation, overlay, mémoire, course)'] =
+      function()
+    local n, h, app = fullFlow(lang, id)
+    T.eq(n, 0, 'tout est traduit')
+    local words = Config.fileWordsFor(lang)
+    local named = false
+    for path in pairs(h.written or {}) do
+      local file = tostring(path):match('([^/\\]+)%.ini$')
+      if file then
+        if file:find('_' .. words.quali .. '_', 1, true) or file:find('_' .. words.race .. '_', 1, true) then named = true end
+        T.ok(not file:find('[\128-\255]'), 'nom de fichier sans accent : ' .. file)
+      end
+    end
+    T.ok(named, 'setup enregistré avec les mots de la langue (' .. words.quali .. ', ' .. words.race .. ')')
+    T.eq(app.perf.errors, 0)
+  end
 end
 
 tests['EN02 annonces à l\'écran et séance de course en anglais'] = function()
@@ -327,6 +378,127 @@ tests['EN04 L.f : traduction réordonnée ({n}), trous mis en forme'] = function
   L.set('fr')
   T.eq(L.f('%s (%s tour%s)', 'v2', 3, 's'), 'v2 (3 tours)')
   L.set(before)
+end
+
+-- Badge de langue (décision de Vincent du 23/12/2026) : un clic ouvre la liste des cinq langues, un clic sur une langue
+-- la choisit et ferme la liste ; RÉGLAGES : cinq boutons, à la ligne dans une fenêtre étroite ; en espagnol, la ligne
+-- « traduction faite par IA » est dite.
+tests['LG04 badge : liste des langues, choix, RÉGLAGES (5 boutons, ligne IA)'] = function()
+  local h, app = boot(nil, nil, 'en')
+  T.ok(waitFor(h, function() return app.discoveryState == 'done' end), 'discovery')
+  h.hover = false
+  h.click = '###lang_toggle'
+  frames(h, 1)
+  T.eq(app.ui.langMenu, true, 'liste ouverte')
+  frames(h, 1)
+  T.eq(app.ui.langMenu, true, 'liste toujours ouverte')
+  h.click = '###lang_pick_de'
+  frames(h, 2)
+  T.eq(app.settings.language, 'de', 'allemand choisi dans la liste')
+  T.eq(app.ui.langMenu, nil, 'liste fermée')
+  -- clic ailleurs : la liste se ferme sans rien changer
+  h.click = '###lang_toggle'
+  frames(h, 1)
+  h.click = '###lang_close'
+  frames(h, 2)
+  T.eq(app.ui.langMenu, nil, 'liste fermée par un clic ailleurs')
+  T.eq(app.settings.language, 'de')
+  -- RÉGLAGES, fenêtre étroite : un bouton par langue ; en espagnol, la ligne IA
+  h.click = '###lang_es'
+  h.tab = 'Réglages'
+  h.width = 390
+  frames(h, 3) -- onglet, clic, réglage appliqué
+  T.eq(app.settings.language, 'es', 'espagnol choisi dans RÉGLAGES')
+  h.shown = {}
+  frames(h, 1)
+  local note = L.t(Config.languageMachine)
+  T.ok(note ~= Config.languageMachine, 'ligne IA traduite : ' .. note)
+  local shown = false
+  for _, s in ipairs(h.shown) do
+    if type(s) == 'string' and s:find(note, 1, true) then shown = true end
+  end
+  T.ok(shown, 'ligne IA affichée dans RÉGLAGES : ' .. note)
+  -- en anglais, pas de ligne IA
+  h.click = '###lang_en'
+  frames(h, 2)
+  h.shown = {}
+  frames(h, 1)
+  for _, s in ipairs(h.shown) do
+    T.ok(type(s) ~= 'string' or not s:find(L.en(Config.languageMachine), 1, true), 'pas de ligne IA en anglais')
+  end
+  h.tab = nil
+  T.eq(app.perf.errors, 0)
+end
+
+-- Moteur : dictionnaire chargé à la demande, texte dans une autre langue que celle choisie (L.to), modèle réordonné,
+-- détection du français propre à chaque langue.
+tests['LG05 moteur : langue à la demande, L.to, détection du français par langue'] = function()
+  local before = L.lang
+  L.set('es')
+  T.eq(L.lang, 'es')
+  T.eq(L.t('Langue'), require('src/lang_es')['Langue'])
+  T.eq(L.to('de', 'Langue'), require('src/lang_de')['Langue'])
+  T.eq(L.t('Langue'), require('src/lang_es')['Langue'], 'langue choisie inchangée après L.to')
+  T.eq(L.to('fr', 'Langue'), 'Langue')
+  T.eq(L.en('Langue'), 'Language')
+  L.set('xx')
+  T.eq(L.lang, 'en', 'langue inconnue : anglais')
+  T.ok(not L.looksFrenchIn('es', 'Presión de los neumáticos: la delantera baja un poco'))
+  T.ok(L.looksFrenchIn('es', 'Pression des pneus plus basse'))
+  T.ok(not L.looksFrenchIn('it', 'La pressione delle gomme è più bassa, più grip in curva'))
+  T.ok(L.looksFrenchIn('it', 'Réglage conservé'))
+  T.ok(not L.looksFrenchIn('de', 'Druck des Reifens vorne: höher, mehr Grip in der Kurve'))
+  T.ok(L.looksFrenchIn('de', 'Réglage avant'))
+  -- mots français sans accent : vus par le vocabulaire, donc le bon découpage de la phrase est retenu ; un chemin n'y compte pas
+  for _, lang in ipairs({ 'es', 'it', 'de' }) do
+    local french = L.frenchWords(require('src/lang_' .. lang))
+    local out = L.to(lang, '25/26 lues ; échecs : coast.lut (échec : vide, brut : illisible)')
+    T.ok(not out:find('illisible', 1, true) and not out:find('échec', 1, true), lang .. ' : ' .. out)
+    T.eq(french('glissement 0.12'), 'glissement')
+    T.eq(french('C:/Users/glissement/illisible.ini'), nil, 'chemin')
+  end
+  -- chaque dictionnaire a les clés de l'anglais
+  local en = require('src/lang_en')
+  for _, lang in ipairs({ 'es', 'it', 'de' }) do
+    local d, missing = require('src/lang_' .. lang), 0
+    for k in pairs(en) do
+      if d[k] == nil then missing = missing + 1 end
+    end
+    T.eq(missing, 0, lang .. ' : textes sans traduction')
+  end
+  L.set(before)
+end
+
+-- Explications calculées à la demande (23/12/2026) : un calcul fait en français, puis la langue changée ; chaque
+-- explication dite dans une autre langue porte les mêmes nombres que la française (ordre des trous libre), et deux
+-- demandes de suite donnent le même texte.
+tests['LG06 explications à la demande : mêmes nombres dans chaque langue après un calcul en français'] = function()
+  local Explain = require('src/explain')
+  local h, app = boot(nil, nil, 'fr')
+  T.ok(waitFor(h, function() return app.discoveryState == 'done' end), 'discovery')
+  app.handleIntents({ qualiStart = true })
+  T.ok(waitFor(h, function() return app.quali and app.quali.state ~= 'running' end), 'quali')
+  local changes = app.quali.result and app.quali.result.changes or {}
+  T.ok(#changes > 0, 'réglages proposés')
+  local function numbers(s)
+    local list = {}
+    for d in tostring(s):gmatch('%d+') do list[#list + 1] = d end
+    table.sort(list)
+    return table.concat(list, ' ')
+  end
+  local before = L.lang
+  for _, lang in ipairs({ 'en', 'es', 'it', 'de' }) do
+    L.set(lang)
+    for _, c in ipairs(changes) do
+      local text = Explain.text(c, lang)
+      T.ok(type(text) == 'string' and text ~= '' and text ~= c.explanation, lang .. ' : explication traduite')
+      T.eq(numbers(text), numbers(c.explanation), lang .. ' : mêmes nombres que « ' .. c.explanation .. ' »')
+      T.ok(not L.looksFrenchIn(lang, text), lang .. ' : rien en français : ' .. text)
+      T.eq(Explain.text(c, lang), text, lang .. ' : même texte à la deuxième demande')
+    end
+  end
+  L.set(before)
+  T.eq(app.perf.errors, 0)
 end
 
 return tests

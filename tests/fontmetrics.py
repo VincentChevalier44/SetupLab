@@ -25,6 +25,18 @@ FILES = {
 }
 DEFAULT = ('barlow', 'regular', '')
 
+# Ce que le jeu dessine vraiment (captures du 23/12/2026) : DWrite ne trouve pas « Barlow Condensed » dans le dossier de l'app
+# et prend Segoe UI, bien plus large (« BAGNATO » en corps 16 : 78 px à l'écran, 53 px avec Barlow Condensed). Polices lues
+# dans Windows, jamais copiées ; sans elles (autre système), la police prévue.
+WINDOWS = Path('C:/Windows/Fonts')
+GAME = {
+    ('barlow condensed', 'black', 'italic'): 'seguibli.ttf',
+    ('barlow condensed', 'ultrabold', 'italic'): 'seguibli.ttf',
+    ('barlow condensed', 'extrabold', 'italic'): 'seguibli.ttf',
+    ('barlow condensed', 'bold', ''): 'segoeuib.ttf',
+    ('barlow condensed', 'semibold', ''): 'seguisb.ttf',
+}
+
 _cache = {}
 
 
@@ -48,11 +60,13 @@ def parse(spec):
     return key
 
 
-def font(spec, size):
-    key = (parse(spec), float(size))
+def font(spec, size, game=False):
+    key = (parse(spec), float(size), game)
     f = _cache.get(key)
     if f is None:
         path, wght = FILES[key[0]]
+        if game and (WINDOWS / GAME.get(key[0], '-')).is_file():
+            path, wght = WINDOWS / GAME[key[0]], None
         # PIL : taille en pixels par cadratin, comme la taille DWrite (en DIP, 1 DIP = 1 px à 100 %)
         f = ImageFont.truetype(str(FONTS / path), size=max(1.0, float(size)), layout_engine=ImageFont.Layout.BASIC)
         if wght is not None:
@@ -64,14 +78,14 @@ def font(spec, size):
     return f
 
 
-def line_height(spec, size):
-    ascent, descent = font(spec, size).getmetrics()
+def line_height(spec, size, game=False):
+    ascent, descent = font(spec, size, game).getmetrics()
     return ascent + descent
 
 
-def wrap_lines(spec, size, text, width):
+def wrap_lines(spec, size, text, width, game=False):
     """Retour à la ligne aux espaces (comme DWrite), mots trop longs coupés au caractère."""
-    f = font(spec, size)
+    f = font(spec, size, game)
     out = []
     for para in str(text).split('\n'):
         words = para.split(' ')
@@ -96,12 +110,12 @@ def wrap_lines(spec, size, text, width):
     return out
 
 
-def measure(spec, size, text, wrap=0):
+def measure(spec, size, text, wrap=0, game=False):
     """Largeur et hauteur du texte (largeur de la ligne la plus longue si retour à la ligne)."""
-    f = font(spec, size)
-    lh = line_height(spec, size)
+    f = font(spec, size, game)
+    lh = line_height(spec, size, game)
     if wrap and wrap > 0:
-        lines = wrap_lines(spec, size, text, wrap)
+        lines = wrap_lines(spec, size, text, wrap, game)
     else:
         lines = str(text).split('\n')
     w = max((f.getlength(line) for line in lines), default=0.0)

@@ -122,15 +122,17 @@ def runtime():
     # mesure du texte avec les vraies polices de l'app (test verrouillé du responsive, 16/12/2026) : chargée au besoin
     cache = {}
 
-    def measure(spec, size, text, wrap):
-        key = (spec, size, text, wrap)
+    def measure(spec, size, text, wrap, game=False):
+        key = (spec, size, text, wrap, game)
         hit = cache.get(key)
         if hit is None:
             import fontmetrics
-            hit = fontmetrics.measure(spec, size, text, wrap)
+            hit = fontmetrics.measure(spec, size, text, wrap, game)
             cache[key] = hit
         return hit
     py['measure'] = measure
+    # avec les polices que le jeu affiche vraiment (Segoe UI à la place de Barlow Condensed, tests/fontmetrics.py)
+    py['measureGame'] = lambda spec, size, text, wrap: measure(spec, size, text, wrap, True)
     # lecture d'un fichier de l'app (manifest.ini…) : io n'existe pas dans l'hôte de test
     py['readApp'] = lambda rel: (APP / rel).read_text(encoding='utf-8')
     g.PY = py

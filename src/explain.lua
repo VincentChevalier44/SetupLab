@@ -71,6 +71,7 @@ local function pct(x) return fmt(x * 100, 0) .. ' %' end
 -- la phrase anglaise est apprise par la traduction (i18n.remember) : elle s'affiche si l'anglais est choisi.
 local WORDS = {
   fr = {
+    sep = ' : ',
     step = ' cran', steps = ' crans', gain = ' ; gain %s s', negligible = ' ; effet seul négligeable, utile avec les autres réglages',
     cost = ' ; coût %s s seul, compensé par les autres réglages', balanceSame = 'équilibre inchangé', balance = 'équilibre %s -> %s (%s)',
     neutral = 'plus neutre', under = 'plus sous-vireur', over = 'plus survireur', top = 'pointe %s -> %s km/h',
@@ -101,6 +102,66 @@ local WORDS = {
     slow = '%s of the lap in slow corners', yaw = 'less understeer on corner exit (locking yaw moment)',
     rod = ' mm: downforce and rake (height reference checked in the pits)',
     damper = ': tyre load variation over the measured roughness, aero platform',
+  },
+  it = {
+    step = ' scatto', steps = ' scatti', gain = '; guadagno %s s',
+    negligible = '; effetto trascurabile da solo, utile con gli altri parametri',
+    cost = '; costa %s s da solo, compensato dagli altri parametri', balanceSame = 'bilanciamento invariato',
+    balance = 'bilanciamento %s -> %s (%s)', neutral = 'più neutro', under = 'più sottosterzante',
+    over = 'più sovrasterzante', top = 'velocità di punta %s -> %s km/h', fast = '%s del giro in curve veloci',
+    downforce = 'più carico', power = '%s del giro a pieno gas', drag = 'meno resistenza',
+    gearing = 'rapportatura adatta al circuito', rearLock = 'bloccaggio prima al posteriore %s -> %s della frenata',
+    moreFront = 'più frenata all\'anteriore', moreRear = 'più frenata al posteriore',
+    brake = '%s del giro in frenata', torque = 'coppia limitante ad alta velocità',
+    modulation = 'margine di modulazione senza ABS', hot = ': a caldo %s -> %s psi', ideal = ' (ideale %s)',
+    closer = ': pressione a caldo più vicina all\'ideale',
+    corner = 'più aderenza in curva, un po\' meno in frenata e in trazione',
+    traction = 'più aderenza in frenata e in trazione, un po\' meno in curva',
+    roll = 'ripartizione della rigidità a rollio (bilanciamento)',
+    inside = 'trazione della ruota interna in uscita dalle curve lente', slow = '%s del giro in curve lente',
+    yaw = 'meno sottosterzo in uscita di curva (momento d\'imbardata del bloccaggio)',
+    rod = ' mm: carico e rake (riferimento d\'altezza verificato ai box)',
+    damper = ': variazione di carico delle gomme sulla rugosità misurata, piattaforma aerodinamica',
+  },
+  es = {
+    step = ' clic', steps = ' clics', gain = '; ganancia %s s',
+    negligible = '; efecto despreciable por sí solo, útil con los demás ajustes',
+    cost = '; cuesta %s s por sí solo, compensado por los demás ajustes', balanceSame = 'equilibrio sin cambios',
+    balance = 'equilibrio %s -> %s (%s)', neutral = 'más neutro', under = 'más subvirador', over = 'más sobrevirador',
+    top = 'velocidad punta %s -> %s km/h', fast = '%s de la vuelta en curvas rápidas',
+    downforce = 'más carga aerodinámica', power = '%s de la vuelta a fondo', drag = 'menos resistencia aerodinámica',
+    gearing = 'desarrollos adaptados al circuito', rearLock = 'el eje trasero bloquea primero %s -> %s de la frenada',
+    moreFront = 'más frenada delante', moreRear = 'más frenada detrás', brake = '%s de la vuelta frenando',
+    torque = 'limitado por el par a alta velocidad', modulation = 'margen de dosificación sin ABS',
+    hot = ': en caliente %s -> %s psi', ideal = ' (ideal %s)',
+    closer = ': presión en caliente más cercana a la ideal',
+    corner = 'más agarre en curva, algo menos en frenada y en tracción',
+    traction = 'más agarre en frenada y en tracción, algo menos en curva',
+    roll = 'reparto de la rigidez al balanceo (equilibrio)',
+    inside = 'tracción de la rueda interior a la salida de curvas lentas', slow = '%s de la vuelta en curvas lentas',
+    yaw = 'menos subviraje a la salida de curva (momento de guiñada del bloqueo)',
+    rod = ' mm: carga aerodinámica y rake (referencia de altura verificada en boxes)',
+    damper = ': variación de carga de los neumáticos sobre la rugosidad medida, plataforma aerodinámica',
+  },
+  de = {
+    step = ' Stufe', steps = ' Stufen', gain = '; Gewinn %s s',
+    negligible = '; Effekt allein vernachlässigbar, nützlich mit den anderen Einstellungen',
+    cost = '; kostet allein %s s, durch die anderen Einstellungen ausgeglichen', balanceSame = 'Balance unverändert',
+    balance = 'Balance %s -> %s (%s)', neutral = 'neutraler', under = 'mehr Untersteuern', over = 'mehr Übersteuern',
+    top = 'Topspeed %s -> %s km/h', fast = '%s der Runde in schnellen Kurven', downforce = 'mehr Abtrieb',
+    power = '%s der Runde unter Vollgas', drag = 'weniger Luftwiderstand',
+    gearing = 'Getriebeabstufung passend zur Strecke',
+    rearLock = 'Hinterachse blockiert zuerst %s -> %s der Bremsphase', moreFront = 'mehr Bremswirkung vorne',
+    moreRear = 'mehr Bremswirkung hinten', brake = '%s der Runde auf der Bremse',
+    torque = 'drehmomentbegrenzt bei hohem Tempo', modulation = 'Dosierspielraum ohne ABS',
+    hot = ': warm %s -> %s psi', ideal = ' (ideal %s)', closer = ': Warmdruck näher am Idealwert',
+    corner = 'mehr Grip in Kurven, etwas weniger beim Bremsen und in der Traktion',
+    traction = 'mehr Grip beim Bremsen und in der Traktion, etwas weniger in Kurven',
+    roll = 'Verteilung der Wanksteifigkeit (Balance)',
+    inside = 'Traktion des kurveninneren Rads am Ausgang langsamer Kurven', slow = '%s der Runde in langsamen Kurven',
+    yaw = 'weniger Untersteuern am Kurvenausgang (Giermoment der Sperre)',
+    rod = ' mm: Abtrieb und Rake (Höhenreferenz in der Box geprüft)',
+    damper = ': Radlastschwankung über die gemessene Unebenheit, Aero-Plattform',
   },
 }
 
@@ -143,7 +204,7 @@ local function sentence(W, label, c, ctx)
   local gain = gainText(W, c.contribution)
   local topSpeed = before.vMax and after.vMax and W.top:format(fmt(before.vMax * 3.6, 0), fmt(after.vMax * 3.6, 0)) or nil
   local balance = before.balance and after.balance and balanceWord(W, before.balance, after.balance) or nil
-  local sep = W == WORDS.en and ': ' or ' : '
+  local sep = W.sep or ': '
   if kind == 'wing' then
     if c.clicks > 0 then
       return label .. ' ' .. signed(W, c.clicks) .. sep .. join({ part(stats.fast and W.fast:format(pct(stats.fast)), stats.fast),
@@ -182,15 +243,30 @@ local function sentence(W, label, c, ctx)
   return label .. sep .. fmt(c.from, 3) .. ' -> ' .. fmt(c.to, 3) .. gain
 end
 
--- Phrase d'un changement, en français puis en anglais (aussi apprise par la traduction). c : { var = { kind,
--- label }, clicks, from, to, contribution } ; ctx : { stats (trackStats), before, after (métriques sans / avec le
--- réglage : balance, rearLock, vMax, hot, ideal) }.
+-- Explication d'un changement dans une langue : calculée à la première demande, puis gardée (et apprise par la
+-- traduction). Sans mots pour la langue : la phrase française traduite.
+function M.text(c, lang)
+  if lang == 'fr' or type(c) ~= 'table' or c.explanation == nil then return c and c.explanation end
+  if lang == 'en' and c.explanationEn then return c.explanationEn end
+  c.explanations = c.explanations or {}
+  local hit = c.explanations[lang]
+  if hit then return hit end
+  local W = WORDS[lang]
+  local out = (W and c.var) and sentence(W, L.to(lang, c.var.label), c, c.explainCtx) or L.to(lang, c.explanation)
+  L.remember(c.explanation, out, lang)
+  c.explanations[lang] = out
+  return out
+end
+
+-- Phrase d'un changement en français, et dans la langue choisie si c'est une autre (les autres langues à la demande,
+-- M.text). c : { var = { kind, label }, clicks, from, to, contribution } ; ctx : { stats (trackStats), before, after
+-- (métriques sans / avec le réglage : balance, rearLock, vMax, hot, ideal) }. Renvoie le français, puis l'anglais si
+-- l'anglais est la langue choisie.
 function M.change(c, ctx)
-  local label = c.var.label
-  local fr = sentence(WORDS.fr, label, c, ctx)
-  local en = sentence(WORDS.en, L.en(label), c, ctx)
-  L.remember(fr, en)
-  return fr, en
+  local fr = sentence(WORDS.fr, c.var.label, c, ctx)
+  c.explanation, c.explanationEn, c.explanations, c.explainCtx = fr, nil, nil, ctx
+  if L.lang ~= 'fr' then M.text(c, L.lang) end
+  return fr, c.explanations and c.explanations.en or nil
 end
 
 return M

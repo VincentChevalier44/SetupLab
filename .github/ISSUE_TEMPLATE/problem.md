@@ -12,7 +12,7 @@ labels: bug
 
 **Session** (practice, track day, qualifying, race; dry or wet):
 
-**Interface language** (English or French):
+**Interface language** (English, French, Spanish, Italian or German):
 
 **What you did**:
 1.

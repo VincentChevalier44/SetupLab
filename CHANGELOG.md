@@ -1,5 +1,30 @@
 # Changelog
 
+## 1.0.0-beta.2.0.7 — 2026-12-23 — beta 2.0.7: Spanish, Italian and German, laps in the rain count again
+
+Why this update: a player asked for SetupLab in Spanish, and another reported that laps no longer counted in the rain. This version adds three languages and fixes the rain laps. From 1.5.4, click **Update** in the SetupLab window.
+
+Languages:
+
+- **Spanish, Italian and German** join English (still the default) and French. Click the language badge in the header to open the list; the choice is also in the SETTINGS tab.
+- Everything follows the language: menus, buttons, messages, setting explanations, hover help, overlay and Debug window.
+- New setup files are named in the chosen language, without accents: `SetupLab_Clasif_v1.ini`, `SetupLab_Carrera_Lluvia_v3.ini` in Spanish, `SetupLab_Qualifica_v1.ini`, `SetupLab_Gara_Pioggia_v3.ini` in Italian, `SetupLab_Quali_v1.ini`, `SetupLab_Rennen_Regen_v3.ini` in German. Files written in another language are still recognised.
+- These three translations are made by AI and have not been reviewed by native speakers yet. Spotted a mistake? Please [open an issue](https://github.com/VincentChevalier44/SetupLab/issues): corrections are welcome.
+
+Rain:
+
+- **Laps on a steadily wet track count again.** Since 2.0.6.1, puddles or a drying line were enough for a lap to be set aside as "changing weather", so in steady rain almost no lap calibrated the model or led to a new version. A lap is now set aside only when the track switches between dry and wet during the lap, or when the wetness or water of the whole track changes by a quarter of its scale or more.
+- With a wet setup, the result now shows what it is based on: the compound, the track's wetness and water, the water under the tyres, and what the rain rule did to traction control and ABS.
+
+Display:
+
+- Labels no longer overflow or get cut: balance gauge, track state, race card, Kept / Refused switch and cancel button follow their text.
+- A few words left in French in the DIAGNOSTICS tab are now translated.
+
+Your settings, calibration, track memory and setup files are kept.
+
+Offline test bench: 623 tests (14 new). The three languages have been tried in game; the rain fix is checked on the bench only so far.
+
 ## 1.0.0-beta.2.0.6.1 — 2026-12-21 — beta 2.0.6.1: fixes from a full code audit, new official logo
 
 Why this update: a complete audit of SetupLab (files, game states, model, interface, performance) found cases where a setup could be judged on the wrong laps, a fuel figure could be stale, or a small overlay could draw text over buttons. This version fixes them. Your memory and your setup files stay readable by 2.0.6. From 1.5.4, click **Update** in the SetupLab window.

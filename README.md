@@ -2,11 +2,11 @@
 
 # SetupLab — setup generator for Assetto Corsa
 
-**Version 1.0 — beta 2.0.6.1** (`1.0.0-beta.2.0.6.1`) · Lua app for Custom Shaders Patch (free version 0.2.11 or newer) · MIT licence
+**Version 1.0 — beta 2.0.7** (`1.0.0-beta.2.0.7`) · Lua app for Custom Shaders Patch (free version 0.2.11 or newer) · MIT licence
 
 SetupLab computes, for every car and track, a **qualifying** setup (practice, track day, hotlap, time attack, qualifying) and a **race** setup (full stint). It explains every setting, fits its model to your own laps, and refines the setup while you drive: it proposes a version, you try it in the pits in one click, keep or refuse each of its settings, and validate it.
 
-The app is in **English by default**, with a full **French** translation (one click on the EN/FR badge).
+The app is in **English by default**, with a full **French** translation, and **Spanish, Italian and German** translations made by AI (click the language badge in the header to pick a language). Spotted a translation mistake? [Report it in an issue](https://github.com/VincentChevalier44/SetupLab/issues).
 
 📖 **Interactive user guide: [vincentchevalier44.github.io/SetupLab](https://vincentchevalier44.github.io/SetupLab/)** (updated with each version; [French version](https://vincentchevalier44.github.io/SetupLab/?lang=fr)). The guide is also in the app archive: `docs/notice.html`, French `docs/notice.fr.html`.
 
@@ -44,7 +44,7 @@ The app is in **English by default**, with a full **French** translation (one cl
 - **Track memory**: the validated or locked setup is kept per car, track, session (practice, qualifying, race) and track state (dry, wet), and offered on the next visit.
 - **Rain** (CSP weather, Pure included): compound choice (slicks, intermediates, wets), pressures, wing, stricter driving aids; separate wet calibration. The track switches between dry and wet only after the new state has lasted 20 seconds, so a brief reading of water on the track no longer flips the setups.
 - **Qualifying tyres**: on a dry track, a qualifying setup uses the softest compound of the mounted range (hypersoft, ultrasoft, supersoft, then soft), recognised by its name in English or French; a compound you refused, or one imposed in the settings, comes first.
-- **Clear file names in the chosen language**: `SetupLab_Quali_v1.ini`, `SetupLab_Race_Wet_v3.ini`… (`SetupLab_Qualif_v1.ini`, `SetupLab_Course_Pluie_v3.ini` in French), numbered in sequence on the track; your best lap with a qualifying version (AC's timing) is added to its name. Only the versions you keep remain: trial files, versions not kept and useless copies go to the Recycle Bin.
+- **Clear file names in the chosen language**: `SetupLab_Quali_v1.ini`, `SetupLab_Race_Wet_v3.ini`… (`SetupLab_Qualif_v1.ini`, `SetupLab_Course_Pluie_v3.ini` in French; `Clasif`/`Carrera`/`Lluvia`, `Qualifica`/`Gara`/`Pioggia`, `Quali`/`Rennen`/`Regen` in Spanish, Italian and German), numbered in sequence on the track; your best lap with a qualifying version (AC's timing) is added to its name. Only the versions you keep remain: trial files, versions not kept and useless copies go to the Recycle Bin.
 
 ## Installation
 
@@ -58,7 +58,7 @@ Requirements: Assetto Corsa with **Custom Shaders Patch 0.2.11** (the free versi
 
 From beta 1.5.4 on, SetupLab can update itself: when a newer version is published, an **Update** button appears at the top of its window (to click in the pits, car stopped). It downloads the release archive from GitHub, checks its size and SHA-256 fingerprint and its content, then replaces the app's files in one go (the previous files are put back if anything fails); CSP then reloads the app, which comes back on standby.
 
-To install by hand (and to go from 1.5.2 or older to this version): **delete the old `SetupLab` folder first.** Close Assetto Corsa completely (CSP reloads apps while the game runs), delete `assettocorsa/apps/lua/SetupLab`, then extract the new archive into `assettocorsa/apps/lua/`. This also removes files from older betas that are no longer used. Your settings, calibration, track memory and saved setups are kept: CSP stores the app data outside that folder, and setups stay in your setups folder. From beta 1.5 the interface starts in English; the **FR** badge switches it to French.
+To install by hand (and to go from 1.5.2 or older to this version): **delete the old `SetupLab` folder first.** Close Assetto Corsa completely (CSP reloads apps while the game runs), delete `assettocorsa/apps/lua/SetupLab`, then extract the new archive into `assettocorsa/apps/lua/`. This also removes files from older betas that are no longer used. Your settings, calibration, track memory and saved setups are kept: CSP stores the app data outside that folder, and setups stay in your setups folder. From beta 1.5 the interface starts in English; the language badge in the header opens the list of languages.
 
 ## Quick start
 
@@ -93,6 +93,7 @@ This beta is built and checked on an **offline test bench** (more than 600 tests
 - the 2.0.4 changes: the setup file rebuilt from the car's settings when CSP's copy is empty (issue #3), and the practice-to-qualifying carry-over in a race weekend; checked on the bench only;
 - the 2.0.5 WHK Racing section at the bottom of the HELP tab (links open your browser on a click, car stopped), checked on the bench only;
 - the 2.0.6.1 fixes from a full code audit (same-setup check, partial validation, fuel and weather checks, compact overlay, window sizes), checked on the bench only;
+- the 2.0.7 rain fix (laps on a steadily wet track count again), checked on the bench only; the Spanish, Italian and German interfaces have been tried in game, but they are AI translations that no native speaker has reviewed yet;
 - the 1.5.5 race laps entry during the race refinement, the folding setup settings table and the overlay hidden in replays, checked on the bench only. The page layouts, the overlay bar, the local time in file names, the in-game update (from 1.5.3 to 1.5.4 and from 1.5.5 to 1.5.6), the online mode and the race refinement during a race have been tried in game;
 - with cars whose data is packed (`data.acd`): gear ratio files are read through CSP (see the J0 report, DIAGNOSTICS tab); with layout tracks: the layout's own `data` folder (surfaces, DRS zones).
 
@@ -142,14 +143,14 @@ Results are written to `tests/results.json`. Timing tests (budget per frame) mea
 
 ### Translation
 
-The source texts are French; the English interface comes from a dictionary in `tests/tools/lang/*.py`, generated into `src/lang_en.lua`:
+The source texts are French; the English interface comes from a dictionary in `tests/tools/lang/*.py`, generated into `src/lang_en.lua`. The Spanish, Italian and German dictionaries (AI translations) are in `tests/tools/lang_es/`, `lang_it/` and `lang_de/`, generated into `src/lang_es.lua`, `src/lang_it.lua` and `src/lang_de.lua`; each has exactly the keys of the English one, and a language's dictionary is loaded only when that language is chosen:
 
 ```
-python -I tests/tools/gen_lang.py         # regenerate src/lang_en.lua (the bench fails if it is out of date)
+python -I tests/tools/gen_lang.py         # regenerate src/lang_*.lua (the bench fails if one is out of date)
 python -I tests/tools/extract_keys.py --missing   # candidate keys with no entry (noisy: the J0 report stays French on purpose)
 ```
 
-`tests/test_i18n.lua` replays the main flows in English, with every tooltip and section open, and fails on any French text left, whether it went through the dictionary or was drawn on screen directly.
+`tests/test_i18n.lua` replays the main flows in English, Spanish, Italian and German, with every tooltip and section open, and fails on any French text left, whether it went through the dictionary or was drawn on screen directly. `tests/test_responsive.lua` checks every page for overflowing text in all five languages.
 
 ### Rules enforced by the linter
 
@@ -170,6 +171,9 @@ src/util.lua         pure core: maths, LUTs, INI, RNG, log, scheduler, dates, fi
 src/config.lua       single schema of the settings, their help, internal constants
 src/i18n.lua         interface language: translation of displayed texts
 src/lang_en.lua      English dictionary (generated)
+src/lang_es.lua      Spanish, Italian, German dictionaries (generated, loaded on demand)
+src/lang_it.lua
+src/lang_de.lua
 src/caps.lua         CSP capabilities, precise clock, local time, J0 report
 src/datasource.lua   car / track / session / setup reading -> pure tables
 src/track_model.lua  track model
@@ -180,7 +184,7 @@ src/ers_plan.lua     ERS: zones, options, steady state
 src/setup_space.lua  setup steps <-> physical values, file rendering
 src/optimizer.lua    optimiser, qualifying and race, compound choice
 src/stint_sim.lua    stint simulation: fuel, wear, traffic
-src/explain.lua      setting explanations (both languages), balance per corner
+src/explain.lua      setting explanations (every language), balance per corner
 src/recorder.lua     lap recorder, your times per setup, export
 src/calibration.lua  calibration, "measure only" mode
 src/exporter.lua     writing new files, loading into the car
