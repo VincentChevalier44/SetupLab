@@ -1,5 +1,5 @@
-version=1.0.0-beta.2.0.6.1
-url=https://github.com/VincentChevalier44/ACSetupLab/releases/download/v1.0.0-beta.2.0.6.1/SetupLab-1.0.0-beta.2.0.6.1.zip
-download=https://github.com/VincentChevalier44/SetupLab/releases/download/v1.0.0-beta.2.0.6.1/SetupLab-1.0.0-beta.2.0.6.1.zip
-sha256=1c4a2a7fff119bc8279c5deb743fcf8b5aec9d6d04ad6ef91de0c3b0efb673e2
-size=1016170
+version=1.0.0-beta.2.0.7
+url=https://github.com/VincentChevalier44/ACSetupLab/releases/download/v1.0.0-beta.2.0.7/SetupLab-1.0.0-beta.2.0.7.zip
+download=https://github.com/VincentChevalier44/SetupLab/releases/download/v1.0.0-beta.2.0.7/SetupLab-1.0.0-beta.2.0.7.zip
+sha256=9ad99677816cd530a38954e082318efc678531355f2e1ab8381b047b744851db
+size=1212642
