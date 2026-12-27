@@ -133,6 +133,7 @@ end
 
 tests['LR02 pluie : niveaux d\'aide refusés puis « Valider » : version gardée rechargée, affinage non bloqué'] = function()
   local h, app = boot()
+  h.opts.applyAids = true
   T.ok(waitFor(h, function() return app.discoveryState == 'done' end))
   h.car.tractionControlMode, h.car.absMode = 4, 4
   app.handleIntents({ rediscover = true })
@@ -165,6 +166,8 @@ tests['LR02 pluie : niveaux d\'aide refusés puis « Valider » : version gardé
   local loaded = app.loaded.quali and app.loaded.quali.values
   local loads = #h.loadCalls
   app.handleIntents({ refineJudge = { version = e.version, verdict = 'valider' } })
+  T.ok(waitFor(h, function() return e.status == 'validée' or e.selectionError end, 1500), tostring(app.ui.message))
+  T.no(e.selectionError, tostring(e.selectionError))
   T.eq(e.status, 'validée', tostring(app.ui.message))
   local kept = app.setupValues(e.text)
   PY.note('ADV05 valeurs', 'TC essai=' .. tostring(loaded and loaded.TRACTION_CONTROL) .. ' gardé=' .. tostring(kept.TRACTION_CONTROL)
@@ -190,7 +193,7 @@ tests['LR02 pluie : niveaux d\'aide refusés puis « Valider » : version gardé
   last = r.history[#r.history]
   PY.note('ADV05 suite 2', 'version=' .. tostring(r.version) .. ' note=' .. tostring(last.note) .. ' waiting=' .. tostring(r.waiting))
   T.eq(loadsAfterValidate, loads + 1, 'version gardée (aide d\'avant) rechargée')
-  T.no(r.rejected[e.signature], 'la version gardée n\'est pas « non gardée »')
+  T.no(r.rejected[app.Refine.key(e.text, e.bucket, e.signature)], 'la version gardée n\'est pas « non gardée »')
   T.ok(not tostring(last.note or ''):find('non gardée', 1, true), 'affinage non bloqué : ' .. tostring(last.note))
 end
 
@@ -214,6 +217,8 @@ tests['LR03 répartition de freinage seule gardée, « Valider sans essai » san
   local before = liveValues(app, h).FRONT_BIAS
   local loads = #h.loadCalls
   app.handleIntents({ refineJudge = { version = e.version, verdict = 'valider' } })
+  T.ok(waitFor(h, function() return e.status == 'validée' or e.selectionError end, 1500), tostring(app.ui.message))
+  T.no(e.selectionError, tostring(e.selectionError))
   T.eq(e.status, 'validée', tostring(app.ui.message))
   local kept = app.setupValues(e.text).FRONT_BIAS
   PY.note('ADV07', 'voiture=' .. tostring(before) .. ' gardée=' .. tostring(kept) .. ' chargements=' .. (#h.loadCalls - loads)

@@ -37,9 +37,10 @@ CSP_GLOBALS = {'ac', 'physics', 'io', 'ui', 'vec2', 'vec3', 'rgbm', 'script', '_
 GLUE_NETWORK = {'web'}
 
 # Rôles (D5). Le noyau pur ne lit aucune API ; les modules d'E/S reçoivent l'hôte injecté.
-CORE = {'util', 'config', 'bridge_layout', 'track_model', 'car_model', 'setup_space', 'laptime_sim', 'stint_sim', 'ers', 'ers_plan', 'ers_map', 'explain',
+CORE = {'baseline', 'setup_files', 'setup_identity', 'race_strategy', 'refinement', 'conditions', 'track_memory', 'selection',
+        'util', 'config', 'bridge_layout', 'track_model', 'car_model', 'setup_space', 'laptime_sim', 'stint_sim', 'ers', 'ers_plan', 'ers_map', 'explain',
         'optimizer', 'calibration', 'i18n', 'lang_en', 'lang_es', 'lang_it', 'lang_de'}
-IO = {'caps', 'datasource', 'recorder', 'exporter', 'store', 'updater', 'companion'}
+IO = {'setup_loader', 'caps', 'datasource', 'recorder', 'exporter', 'store', 'updater', 'companion'}
 UI = {'ui', 'skin', 'dash', 'window'}
 
 # Fonctions d'écriture : seulement là où le PDR les place. D8 amendé le 22/10/2026 (décision de Vincent) : Corbeille
@@ -49,7 +50,7 @@ WRITE_API = {
     'createFileDir': {'exporter'}, 'deleteFile': set(), 'deleteDir': set(),
     # move : fichiers (exporteur) ; fenêtre de l'overlay (window, barre du 03/11/2026 : glisser, cadenas)
     'move': {'exporter', 'window'},
-    'copyFile': {'updater'}, 'replaceFile': set(), 'recycle': {'exporter', 'updater'}, 'setAndSave': set(),
+    'copyFile': {'exporter', 'updater'}, 'replaceFile': set(), 'recycle': {'exporter', 'updater'}, 'setAndSave': set(),
     'extractFromZipAsync': {'updater'},
     'setClipboardText': {'SetupLab', 'exporter'}, 'setActiveSetupName': set(), 'refreshSetups': {'exporter'},
 }

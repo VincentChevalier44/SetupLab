@@ -619,6 +619,7 @@ function M.evaluate(static, d)
   add('clock', 'Horloge précise (tranches de calcul)', d.clockOk and M.AVAILABLE or M.PENDING,
     d.clockOk and tostring(d.clockSource or 'QueryPerformanceCounter via FFI')
       or ('repli : quota fixe de travail par frame (' .. tostring(d.clockReason) .. ')'))
+  caps.counts = M.countByStatus(caps)
   return caps
 end
 
@@ -846,7 +847,9 @@ function M.buildReport(info, d, logEntries, tick)
       if sp.itemValues and #sp.itemValues > 0 then
         items = items .. ' valeurs ' .. v2s(sp.itemValues[1]) .. '…' .. v2s(sp.itemValues[#sp.itemValues])
       end
-      out(table.concat({ sp.name, sp.label, v2s(sp.min), v2s(sp.max), v2s(sp.step), v2s(sp.value),
+      -- nom donné par CSP, quand il diffère de celui de SetupLab (27/12/2026)
+      local name = sp.sourceName and (sp.name .. ' [CSP ' .. sp.sourceName .. ']') or sp.name
+      out(table.concat({ name, sp.label, v2s(sp.min), v2s(sp.max), v2s(sp.step), v2s(sp.value),
         v2s(sp.displayMultiplier), tostring(sp.units or '—'), v2s(sp.showClicksMode), tostring(sp.visible),
         tostring(sp.readOnly), v2s(sp.defaultValue), items,
         tostring(Util.iniGet(s.file, sp.name, 'VALUE')) }, ' | '))

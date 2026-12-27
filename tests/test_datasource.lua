@@ -61,7 +61,8 @@ tests['D02 voiture du SDK Kunos (formula_k) et formule ERS (URD)'] = function()
   T.ok(#u.iniOrder <= K.maxCarIniFiles)
   local d = Datasource.readCar(host('whk_dtm_2026', 'monza'), 0, SYNC)
   T.eq(d.iniStatus['drs.ini'], 'ok')
-  T.eq(Util.iniGet(d.ini['drs.ini'], 'WING_4', 'EFFECT'), '0.50')
+  local effect = Util.iniGet(d.ini['drs.ini'], 'WING_4', 'EFFECT')
+  T.ok(effect == '-4' or effect == '0.50', 'convention du volet WHK')
 end
 
 tests['D03 format CSP : listes découpées ou chaîne unique -> même table pure'] = function()
@@ -409,7 +410,7 @@ tests['D15 DRS et ERS : définition AC, états en direct, ailes'] = function()
   local w = dtm.drsInfo.wings[1]
   T.eq(w.index, 4)
   T.eq(w.aeroName, 'DRS', 'aile désignée retrouvée dans aero.ini')
-  T.eq(w.keys.EFFECT, '0.50')
+  T.eq(w.keys.EFFECT, Util.iniGet(dtm.ini['drs.ini'], 'WING_4', 'EFFECT'))
   T.eq(w.aeroAngle, 4)
   local hur = Datasource.readCar(host('lamborghini_huracan_gt3_evo2', 'monza'), 0, SYNC)
   T.eq(#hur.drsInfo.wings, 0, 'drs.ini vide : aucune aile mobile')

@@ -466,6 +466,8 @@ end
 -- Noms de section de la boîte dans le fichier de setup (option gearNames = 'internal' : décalage
 -- constaté, INTERNAL_GEAR_n / FINAL_RATIO contre GEAR_n / FINAL_GEAR_RATIO dans setup.ini).
 local function fileSection(h, name)
+  if name == 'COMPOUND' then return 'TYRES' end -- cran du composé (CSP de certains joueurs, 27/12/2026)
+  if h.sectionNames and h.sectionNames[name] then return h.sectionNames[name] end -- noms donnés par CSP
   if h.opts.gearNames ~= 'internal' then return name end
   if name == 'FINAL_GEAR_RATIO' then return 'FINAL_RATIO' end
   local n = tonumber(name:match('^GEAR_(%d+)$'))
@@ -484,7 +486,9 @@ local function stringifySetup(h, modifiedOnly)
     end
   end
   -- composé monté : section [TYRES] des fichiers de setup d'AC (h.opts.noTyresSection : absente)
-  if not h.opts.noTyresSection and not modifiedOnly then
+  local tyresDone = false
+  for _, sp in ipairs(h.spinners) do tyresDone = tyresDone or sp.name == 'COMPOUND' end
+  if not h.opts.noTyresSection and not modifiedOnly and not tyresDone then
     parts[#parts + 1] = '[TYRES]\nVALUE=' .. tostring(h.car.compoundIndex) .. '\n'
   end
   -- niveaux d'aide (ABS, antipatinage), comme dans les fichiers de setup d'AC
@@ -579,6 +583,7 @@ function F.new(opts)
     time = 1000, systemTime = 1792368000, fps = 120, trackLengthM = opts.trackLength or track.total,
     isTrackOpen = false, isOnlineRace = false, isAltOnlineRace = false, isReplayActive = false,
     isReplayOnlyMode = false, isPaused = false, isInMainMenu = false, raceSessionType = 2, currentSessionIndex = 0,
+    currentQuickPitPreset = 0,
     sessionsCount = 1, carsCount = 1, ambientTemperature = 24, roadTemperature = 32, roadGrip = 0.98,
     rainIntensity = 0, rainWetness = 0, rainWater = 0, windSpeedKmh = 5, windDirectionDeg = 90, weatherType = 15,
     isWeatherFXActive = true, fixedSetup = false, isTimedRace = false, isSessionStarted = true,
@@ -713,19 +718,20 @@ function F.new(opts)
     -- ac.storage(clé, défaut) : valeur stockée (get, set), conservée dans h.stored entre deux chargements de l'app
     storage = function(key, default)
       h.stored = h.stored or {}
+      local written = false -- La relecture de cette même valeur doit refléter exactement le dernier set().
       return {
         -- banc en français (les tests lisent les textes français) sauf h.lang = 'en' : la langue est ajoutée aux
         -- réglages relus s'ils n'en ont pas (l'anglais est la langue par défaut de l'app)
         get = function()
           local value = h.stored[key]
-          if key == 'setuplab:data' and h.lang ~= 'en' and type(value) == 'string' and value:find('^setuplab%-store')
+          if not written and key == 'setuplab:data' and h.lang ~= 'en' and type(value) == 'string' and value:find('^setuplab%-store')
               and not value:find('settings#language=', 1, true) then
             return value .. '|settings#language=s:fr'
           end
           if value == nil then return default end
           return value
         end,
-        set = function(_, value) h.stored[key] = value end,
+        set = function(_, value) h.stored[key], written = value, true end,
       }
     end,
     setClipboardText = function(text)
@@ -808,6 +814,7 @@ function F.new(opts)
       h.pitPresets[#h.pitPresets + 1] = presetIndex == nil and 'sélectionné' or presetIndex
       if h.pitRefuse then return false end
       h.pitstop[name] = value
+      if h.afterPitSet then h.afterPitSet(name, value) end
       return true
     end,
   }
@@ -1181,6 +1188,17 @@ end
 -- Garde de course (1.5, décision de Vincent du 26/10/2026) : référence de qualification validée de ce circuit (fichier
 -- écrit par SetupLab, mémoire stockée), montée dans la voiture (setup en cours), nombre de tours saisi. Après la
 -- découverte.
+function F.validated(h, app, name, text, version, wet)
+  local Store, Util = require('src/store'), require('src/util')
+  local folder = assert(require('src/exporter').targetFolder(h))
+  h.written[folder .. '/' .. name] = text
+  local hash = Util.hashString(text)
+  local key = app.storeKey('ver', app.discovery, 'qualif', hash)
+  assert(Store.put(app.store, key, { file = name, hash = hash, version = version, wet = wet or false }))
+  app.qualiScan = nil
+  app.refreshMemory()
+end
+
 function F.raceReady(h, app, laps)
   local Store = require('src/store')
   local Util = require('src/util')

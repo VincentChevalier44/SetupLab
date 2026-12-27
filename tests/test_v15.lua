@@ -235,7 +235,10 @@ tests['NV04 effets un par un : essai complet, un groupe refusé, version avec le
   local _, total = app.keptCount(e)
   T.eq(app.keptCount(e), total - #refused.items, 'groupe refusé : tous ses réglages')
   local trialSignature = e.signature
+  local trialKey = app.Refine.key(e.text, e.bucket, e.signature)
   app.handleIntents({ refineJudge = { version = 1, verdict = 'valider' } })
+  T.ok(waitFor(h, function() return e.status == 'validée' or e.selectionError end, 1500), tostring(app.ui.message))
+  T.no(e.selectionError, tostring(e.selectionError))
   T.eq(e.status, 'validée', tostring(app.ui.message))
   T.eq(e.file, 'SetupLab_Qualif_v1.ini')
   T.ok(e.signature ~= trialSignature, 'version partielle : autre setup')
@@ -263,7 +266,7 @@ tests['NV04 effets un par un : essai complet, un groupe refusé, version avec le
   end
   T.eq(app.memory['qualif|sec'].file, 'SetupLab_Qualif_v1.ini', 'référence : version partielle')
   T.eq(app.saved.quali.name, 'SetupLab_Qualif_v1.ini', 'à charger')
-  T.ok(r.rejected[trialSignature], 'l\'essai n\'est plus une base de calcul')
+  T.ok(r.rejected[trialKey], 'l\'essai n\'est plus une base de calcul')
   stop(h)
   T.ok(waitFor(h, function() return h.written[folder .. '/SetupLab_Qualif_v1_essai.ini'] == nil end, 10), 'essai à la Corbeille')
   T.eq(app.perf.errors, 0)
@@ -347,6 +350,7 @@ tests['NV06 interface : départ, essai, « Modifier… » réglage par réglage,
   T.eq(item.keep, false, 'refus pendant l\'essai')
   h.click = 'Valider v1'
   frames(h, 1)
+  T.ok(waitFor(h, function() return e.status == 'validée' or (e.preview and e.preview.failed) end), tostring(app.ui.message))
   T.eq(e.status, 'validée', tostring(app.ui.message))
   local kept, total = app.keptCount(e)
   T.eq(kept, total - 1, 'un seul réglage refusé')
@@ -549,6 +553,8 @@ tests['NV13 un seul réglage refusé : ancienne valeur pour lui, nouvelle pour s
   app.handleIntents({ effect = { version = e.version, key = refused.key, keep = false } })
   T.eq(group.keep, false, 'famille partiellement gardée')
   app.handleIntents({ refineJudge = { version = e.version, verdict = 'valider' } })
+  T.ok(waitFor(h, function() return e.status == 'validée' or e.selectionError end, 1500), tostring(app.ui.message))
+  T.no(e.selectionError, tostring(e.selectionError))
   T.eq(e.status, 'validée', tostring(app.ui.message))
   local values = app.setupValues(h.written[folder .. '/' .. e.file])
   for _, m in ipairs(refused.change.var.members) do
@@ -761,11 +767,8 @@ tests['NV20 setup figé dans la carte ; figer à 0 refusé ; version non gardée
   T.eq(app.perf.errors, 0)
 end
 
--- Demande de Vincent du 02/11/2026 : setups de qualification faits lors d'une séance précédente (v1, v2, v3, essais
--- compris), AC relancé : la course part de celui qui est dans la voiture, reconnu par ses valeurs (même réenregistré
--- depuis le menu d'AC) ; sinon l'onglet COURSE les liste et dit de charger l'un d'eux depuis le menu d'AC.
--- 05/11/2026 : en séance de course, la garde ne bloque plus (setup en place) ; la base de qualification
--- (app.raceQualiBase) garde la reconnaissance des setups de qualification, vérifiée ici.
+-- P2-05. Les versions validées sont reconnues après un redémarrage. Un essai, même réenregistré
+-- avec les mêmes crans, ne suffit pas à justifier une base de qualification.
 tests['NV21 course : setups de qualification d\'une séance précédente reconnus par leurs valeurs'] = function()
   local h, app = ready({ session = 3, skin = true })
   -- avant le départ : l'onglet COURSE liste encore vos setups de qualification à charger depuis le menu d'AC
@@ -776,20 +779,24 @@ tests['NV21 course : setups de qualification d\'une séance précédente reconnu
   -- v1 : un autre setup ; v3 d'essai : le setup de la voiture, réenregistré par AC (texte différent, mêmes valeurs)
   local other = text:gsub('(%[ARB_FRONT%]%s*VALUE=)(%-?%d+)', function(a, v) return a .. tostring(tonumber(v) + 1) end, 1)
   h.written[folder .. '/SetupLab_Qualif_v1.ini'] = other
-  T.eq(app.raceQualiBase(), 'valider d\'abord un setup de tour rapide (qualification) sur ce circuit', 'cache : rien encore')
   app.qualiScan = nil
+  T.eq(select(2, app.raceQualiBase()), 'qualif', 'le nom seul ne justifie pas une validation')
+  Fake.validated(h, app, 'SetupLab_Qualif_v1.ini', other, 1)
   local why, action = app.raceQualiBase()
   T.eq(action, 'loadfile', tostring(why))
   h.tab = 'Course'
   frames(h, 1)
   T.ok(shownText(h, 'SetupLab_Qualif_v1.ini'), 'setups listés dans l\'onglet COURSE')
-  T.ok(shownText(h, 'menu de setup d\'AC'), 'dit de charger depuis le menu d\'AC')
+  T.ok(shownText(h, 'PARTIR DE LA QUALIF V1'), 'la version validée peut être chargée en un clic')
   h.tab = nil
-  h.written[folder .. '/SetupLab_Qualif_v3_essai.ini'] = text .. '\n; réenregistré par AC\n'
+  local identical = text .. '\n; réenregistré par AC\n'
+  h.written[folder .. '/SetupLab_Qualif_v3_essai.ini'] = identical
   app.qualiScan = nil
-  why, action = app.raceQualiBase()
-  T.ok(action ~= 'qualif' and action ~= 'loadfile' and action ~= 'load', 'setup de la voiture reconnu : ' .. tostring(why))
-  T.eq(app.qualiInCar().file, 'SetupLab_Qualif_v3_essai.ini')
+  T.eq(app.qualiInCar(), nil, 'un essai ne vaut pas validation')
+  Fake.validated(h, app, 'SetupLab_Qualif_v3.ini', identical, 3)
+  why, action = app.raceQualiBase(true)
+  T.eq(action, nil, tostring(why))
+  T.eq(app.qualiInCar(true).file, 'SetupLab_Qualif_v3.ini')
   -- voiture en mouvement : pas de relecture du dossier, la liste d'avant reste servie
   local before = #app.qualiFiles()
   app.qualiScan.generation = 'forcée'
@@ -824,8 +831,8 @@ tests['NV22 séance de course : v4 chargé depuis le menu d\'AC, v1 de course sa
   local d = app.discovery
   local v4 =d.setup.text:gsub('(%[ARB_FRONT%]%s*VALUE=)(%-?%d+)', function(a, v) return a .. tostring(tonumber(v) + 1) end, 1)
   T.ok(v4 ~= d.setup.text, 'v4 différent du setup de la voiture')
-  h.written[folder .. '/SetupLab_Qualif_v4.ini'] = v4
-  app.qualiScan = nil
+  Fake.validated(h, app, 'SetupLab_Qualif_v4.ini', v4, 4)
+  T.eq(h.written[folder .. '/SetupLab_Qualif_v4.ini'], v4)
   app.handleIntents({ raceLaps = 12 })
   -- 05/11/2026 : en séance de course, la carte « Affiner pendant la course » lance l'affinage sans calcul forcé (il
   -- attend le minimum avec le setup en place, ou part tout de suite d'une qualification de SetupLab dans la voiture)

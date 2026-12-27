@@ -97,7 +97,7 @@ end
 
 local Store = require('src/store')
 tests['TM03 stockage : identifiant de mod (espace, parenthèses, accents) relu au relancement'] = function()
-  for _, carId in ipairs({ 'rss formula hybrid', 'f2004 (v2)', 'porsche_911+', 'ks_nurburgring_é' }) do
+  for _, carId in ipairs({ 'rss formula hybrid', 'f2004 (v2)', 'porsche_911+', 'ks_nurburgring_é', "mod_'22", "mod_auto;22" }) do
     T.ok(Util.isSafeId(carId), 'isSafeId accepte ' .. carId)
     local key = Store.entryKey('cal', carId, 'monza', '-', 0)
     T.ok(key ~= nil, 'clé formée pour ' .. carId)

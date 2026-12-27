@@ -20,6 +20,13 @@ M.LIMITS = {
 }
 
 -- ---------------------------------------------------------------------------
+-- Avant CSP 0.3.0, l'appel à recycle supprime définitivement le fichier.
+function M.hasRecycleBin(version)
+  if type(version) ~= 'string' then return false end
+  local major, minor = version:match('^(%d+)%.(%d+)%.%d+')
+  return major ~= nil and (tonumber(major) > 0 or tonumber(minor) >= 3)
+end
+
 -- Nombres
 -- ---------------------------------------------------------------------------
 
@@ -47,6 +54,39 @@ function M.ema(previous, value, alpha)
   if not M.isFinite(previous) then return value end
   alpha = M.clamp(alpha, 0, 1)
   return previous + (value - previous) * alpha
+end
+
+-- Coût cumulé des rappels de l'app pendant une image. Une fenêtre glissante de 600 mesures,
+-- réinitialisée si la voiture, le tracé, la séance ou l'utilisation d'AdvancedIA change.
+local windowSize = 600
+
+function M.noteFrame(perf, ms, context, session, companion)
+  if not M.isFinite(ms) or ms < 0 then return end
+  local w = perf.window
+  if not w then
+    w = { times = {}, sorted = {} }
+    perf.window = w
+  end
+  if not w.count or w.context ~= context or w.session ~= session or w.companion ~= companion then
+    w.context, w.session, w.companion = context, session, companion
+    w.pos, w.count, w.at = 0, 0, nil
+  end
+  w.pos = w.pos % windowSize + 1
+  w.times[w.pos], w.count = ms, min(windowSize, w.count + 1)
+end
+
+-- Le tri est réservé à la fenêtre Debug, au plus une fois par seconde. Méthode du rang supérieur.
+function M.framePercentiles(perf, now)
+  local w = perf.window
+  if not w or w.count < 100 then return nil end
+  if not w.at or not now or now < w.at or now - w.at >= 1 then
+    local a, n = w.sorted, w.count
+    for i = 1, n do a[i] = w.times[i] end
+    for i = #a, n + 1, -1 do a[i] = nil end
+    table.sort(a)
+    w.p95, w.p99, w.at = a[math.ceil(n * 95 / 100)], a[math.ceil(n * 99 / 100)], now
+  end
+  return w.p95, w.p99
 end
 
 -- ---------------------------------------------------------------------------
@@ -301,6 +341,14 @@ end
 function M.isSafeId(s)
   return type(s) == 'string' and #s > 0 and #s <= M.LIMITS.idChars and s:find('[%c/\\:|#=*?"<>]') == nil
     and s:find('..', 1, true) == nil and s:find('^[%s%.]') == nil and s:find('[%s%.]$') == nil
+end
+
+-- Même contrôle pour les noms relus du stockage, les fichiers de l'app et les références en attente.
+function M.isSetupFile(name)
+  if not M.isSafeId(name) or not name:match('%.ini$') then return false end
+  local stem = name:lower():match('^[^%.]+')
+  return stem ~= 'nul' and stem ~= 'con' and stem ~= 'prn' and stem ~= 'aux'
+    and not stem:match('^lpt%d$') and not stem:match('^com%d$')
 end
 
 -- Formatage tolérant des nombres pour l'interface et le rapport.
@@ -732,6 +780,9 @@ function M.schedulerStep(s, clock, budget, quota)
   s.clock = clock
   local started = clock and clock() or nil
   s.deadline = started and (started + budget) or 0
+  -- Une interruption peut durer des centaines de budgets. Ne pas imposer ensuite une seule unité
+  -- par image pendant toute la décroissance de cette estimation. Les pics mesurés restent intacts.
+  if started then s.unit = min(s.unit, budget) end
   s.quotaLeft = quota
   local ran = false
   while true do

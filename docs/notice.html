@@ -204,7 +204,7 @@
 
 <header class="top">
   <div class="inner">
-    <span class="badge">Version 1.0 — beta 2.0.7</span>
+    <span class="badge">Version 1.0 — beta 2.0.7.1</span>
     <p class="switch"><a href="notice.fr.html" hreflang="fr">Version française</a></p>
     <h1>SetupLab — user guide</h1>
     <p class="lead">The Custom Shaders Patch app that computes, explains and refines your Assetto Corsa setups, fitted to your own laps.</p>
@@ -248,7 +248,7 @@
   <p>For every car and track, SetupLab computes:</p>
   <ul>
     <li>a <strong>qualifying</strong> setup: practice, track day, hotlap, time attack, qualifying;</li>
-    <li>a <strong>race</strong> setup: full stint, fuel, tyre wear, traffic. It starts from one of your SetupLab qualifying setups.</li>
+    <li>a <strong>race</strong> setup: full stint, fuel, tyre wear, traffic. Outside a race session it starts from a qualifying setup validated for this layout and track condition.</li>
   </ul>
   <p>It reads the car files (tyres, aero, engine, gearbox, brakes, suspension, differential, DRS, ERS) and the track's AI line, simulates the lap, searches for the best setup and <strong>explains every setting</strong> it proposes. It records your laps to <strong>fit its model to your driving</strong>, and refines the setup while you drive.</p>
   <div class="note">You stay in control: nothing SetupLab proposes is saved without your click (only your own faster changes to a SetupLab setup are kept, as a new version, and announced), you keep or refuse each proposed setting yourself, and the car setup only changes on your click, in the pits.</div>
@@ -258,11 +258,14 @@
   <h2>2. Installation</h2>
   <ol>
     <li>Requirements: Assetto Corsa with <strong>Custom Shaders Patch 0.2.11</strong> (the free version installed by Content Manager) or newer, paid previews included.</li>
-    <li>Extract <code>SetupLab-1.0.0-beta.2.0.7.zip</code> into <code>assettocorsa/apps/lua/</code>: it already contains the <code>SetupLab/</code> folder. In the end, <code>assettocorsa/apps/lua/SetupLab/</code> holds <code>SetupLab.lua</code> and <code>manifest.ini</code> (no <code>SetupLab</code> folder inside another <code>SetupLab</code>). To update: close Assetto Corsa, <strong>delete the old <code>apps/lua/SetupLab</code> folder</strong>, then extract the new archive. Your settings, track memory and saved setups are kept: they are stored outside this folder. Since 1.5.4, SetupLab can also update itself (see below).</li>
+    <li>Close Assetto Corsa completely. If SetupLab is installed, move its whole folder to a backup location outside <code>apps/lua/</code>. Keep local work such as <code>Notice-SetupLab</code>.</li>
+    <li>Extract the archive <code>SetupLab-1.0.0-beta.2.0.7.1.zip</code> into <code>assettocorsa/apps/lua/</code>. The <code>SetupLab/</code> folder should contain <code>SetupLab.lua</code> and <code>manifest.ini</code> directly. Keep the backup until you have checked the installation in game. Your setups and CSP data live elsewhere.</li>
     <li>In game, open <strong>SetupLab</strong> from the app bar or the setup screen. Three more windows exist: <strong>SetupLab Track</strong> (the same interface, opened from the app bar while driving: in a race you start on the grid), <strong>SetupLab Overlay</strong> (on track) and <strong>SetupLab Debug</strong> (diagnostics).</li>
   </ol>
-    <h3>In-game update</h3>
-  <p>Since beta 1.5.4, once per AC launch, SetupLab reads the number of the latest published version on GitHub (setting <strong>Check for updates at launch</strong>, SETTINGS tab, ticked by default). If it is newer, an "Update available" line appears at the top of the window with <span class="btn go">Update</span>, to click in the pits, car stopped. Nothing is downloaded without that click. SetupLab then downloads the release archive, checks its size and SHA-256 fingerprint, checks its content, then replaces the app's files in one go (the previous ones are put back if anything fails); files of the old version that no longer exist go to the Recycle Bin. CSP then reloads SetupLab, which comes back on standby. No game or personal data is sent; GitHub only sees your IP address, as for any web page.</p>
+  <p><strong>SetupLab Debug</strong> shows the time spent in SetupLab per frame. P95 and P99 are the times at or below which 95% and 99% of the samples fall. The display uses the last 600 measured frames and starts at 100 samples. Changing car, layout, session or the use of AdvancedIA data resets the sample window. These timings cover SetupLab alone.</p>
+  <h3>In-game update</h3>
+  <p><strong>Check for updates at launch</strong> allows SetupLab to read the latest version on GitHub once per launch. To install a newer public version, click <span class="btn go">Update</span> when stationary in the pits. GitHub receives normal connection information including your IP address. This click starts the archive download.</p>
+  <p>SetupLab checks the archive size, SHA-256 digest and contents. It reads back both backups and installed files before requesting a restart. If a copy fails, it attempts to restore the previous files. If recovery is incomplete, close the game and reinstall manually. If CSP cannot reload the app after installation, a message asks you to restart Assetto Corsa. A retired file stays in place if its contents cannot be verified against the previous <code>files.sha256</code>.</p>
   <p>The SetupLab window works like a sharp zoom: make it narrower and everything shrinks in proportion, with the full layout kept, down to 390 × 390 pixels. The <strong>Window text size</strong> setting (SETTINGS tab, Display, 0.5 to 1.5, 0.85 by default) sets the largest size; a wider window widens the page without making the text larger. The text stays sharp at every size.</p>
   <p>Online, SetupLab works <strong>exactly as offline</strong>, in every session (setting <strong>Active online</strong>, SETTINGS tab, ticked by default: untick it if a league's rules forbid apps; SetupLab then pauses online). Nothing is sent to the server; a setup imposed by the server is not loaded. In replays it writes, tidies and loads nothing.</p>
 </section>
@@ -281,7 +284,7 @@
   <h2>4. First launch</h2>
   <ol>
     <li>Start a session, offline or online, and open SetupLab <strong>with the car in the pits</strong>: that is where it measures the reference ride height.</li>
-    <li>Wait for "<strong>Discovery finished</strong>". The header shows the car, the track, the detected session, the data source and the model state (calibrated or not).</li>
+    <li>Wait for "<strong>Discovery finished</strong>". The header shows the car, track, session, data source and model status. In the Racing 26 layout, hover over <strong>SetupLab</strong> for the full car and track names, identifiers and session conditions. Temperatures and grip follow the session. A running calculation keeps the conditions it started with.</li>
     <li>The <strong>Step N/4</strong> card, always at the top of the window, tells you what to do next, with the button for that step. Step 1: choose the setup to start from.</li>
   </ol>
   <p>A setup changed in the menu, or a new session, restarts the discovery on its own.</p>
@@ -296,7 +299,7 @@
       <span class="btn plain">Car's default setup</span> (every setting at the car's default value, written to <code>SetupLab_Default.ini</code>; fuel, compound and settings specific to the car's script stay as they are), or
       <span class="btn primary">Resume my reference vN</span> (your validated setup on this track; if that file was saved again from AC's setup menu with other settings, step 1 says so and offers <span class="btn primary">Resume my reference as it is now</span>, which keeps it as the reference with its current settings). The choice activates SetupLab and puts that setup in the car, in the same click.</span></li>
     <li><b>Drive</b><span>After the minimum clean laps (see <a href="#minimum">Minimum</a>), SetupLab has the minimum information: it announces it once at the top of the screen ("v2 in preparation") and <strong>keeps analysing your laps</strong> while you stay on track. When you <strong>return to the pits</strong>, the version is announced as ready.</span></li>
-    <li><b>Try</b><span><span class="btn primary">Try v2</span> puts the proposed setup in the car, in one click, in the pits. Its trial file goes to the Recycle Bin as soon as the load is checked: nothing is kept before validation. Drive at least one clean lap with it. <span class="btn plain">Start over</span> puts the previous setup back in the car.</span></li>
+    <li><b>Try</b><span>Click <span class="btn primary">Try v2</span> in the pits to load the selection. Check the confirmation before driving. Complete at least one clean lap. Use <span class="btn plain">Start over</span> to restore your previous setup if its file remains available.</span></li>
     <li><b>Validate</b><span><span class="btn primary">Validate v2</span> keeps it as it is, in a new <code>…_v2.ini</code> file. To refuse a particular setting (for example the rear wing) and keep the rest: <span class="btn plain">Modify…</span> (see <a href="#effects">Validate or modify</a>); the kept version then replaces the trial in the car. It becomes your reference on this track. SetupLab then asks, after every validation: <span class="btn primary">Carry on refining</span> (a new version with your next laps, starting from it) or <span class="btn plain">Lock v2</span>.</span></li>
   </ol>
   <div class="tip">While a version is on trial, SetupLab proposes nothing else: validate it or start over first. A setup is only proposed if it gains at least 0.05 s per lap. <span class="btn plain">Change the starting point</span>, under the step card, starts again from another setup.</div>
@@ -305,13 +308,13 @@
 
 <section id="effects">
   <h2>6. Validate or modify</h2>
-  <p>Under each version, one line sums up its changes ("7 settings changed"); all of them, with their old and new values and predicted gain, are on hover. Everything is kept by default: one click on <span class="btn primary">Validate vN</span> is enough.</p>
+  <p>Each version lists the changes it proposes. All are selected initially. When you refuse a change, SetupLab simulates the remaining settings together. The gain applies to that combination. Required settings stay selected. Wait for verification before saving. An invalid combination cannot be validated.</p>
   <ul>
     <li><span class="btn plain">Modify…</span> opens the list, <strong>setting by setting</strong>, under the title of its family (aero, tyres, geometry, suspension, transmission, brakes, engine, aids). One click on <span class="btn go">Kept</span> makes it <span class="btn danger">Refused</span>, and back. <span class="btn plain">Keep everything</span> cancels the refusals.</li>
     <li>A <strong>refused</strong> setting keeps its old value in the validated version <strong>and in the next computations</strong>: it appears under "Your changes kept" and returns to the computation with <span class="btn plain">Release your changes</span>. The other settings of its family keep their new value.</li>
-    <li><span class="btn primary">Validate vN</span> writes the version, with the kept settings, to a new file. With some settings refused, this kept version replaces the trial in the car.</li>
+    <li><span class="btn primary">Validate vN</span> saves the verified selection. Check the load message to see whether those settings are in the car.</li>
     <li>No setting kept: validation is refused; "Start over" to not keep the version.</li>
-    <li><span class="btn plain">Validate without trying · puts it in the car</span> saves the version right away and puts it in the car.</li>
+    <li><span class="btn plain">Validate without trying</span> lets you save the verified selection and request a load directly.</li>
     <li>After every validation, SetupLab asks: <span class="btn primary">Carry on refining</span> or <span class="btn plain">Lock vN</span>. Nothing new is computed until you answer.</li>
   </ul>
 </section>
@@ -324,7 +327,7 @@
     <li><strong>clean laps before a proposal</strong> with the setup currently in the car, slider from 0 (right away) to 10 (2 by default);</li>
     <li><strong>minimum driving minutes</strong> (0 by default: none), on track, car moving.</li>
   </ul>
-  <p>Both must be reached. They are counted again after each load. Progress is shown in the step card and in the overlay ("minimum before a proposal: 1/2 clean laps").</p>
+  <p>Both minimums apply to one setup and one track state in the current session. After loading a setup or switching between wet and dry conditions, check progress in the step card and overlay.</p>
 </section>
 
 <section id="buttons">
@@ -333,12 +336,12 @@
   <table>
     <thead><tr><th>Button</th><th>What it does</th></tr></thead>
     <tbody>
-      <tr><td><span class="btn primary">Try vN</span></td><td>Puts the proposed setup in the car, in one click, in the pits. Its trial file goes to the Recycle Bin once the load is checked: nothing is kept before validation.</td></tr>
+      <tr><td><span class="btn primary">Try vN</span></td><td>Request the verified selection in the pits. A trial file remains separate from a validated reference.</td></tr>
       <tr><td><span class="btn primary">My current setup</span> / <span class="btn plain">Car's default setup</span> / <span class="btn primary">Resume my reference</span></td><td>Step 1: the setup SetupLab starts from (see <a href="#steps">The 4 steps</a>). <span class="btn plain">Change the starting point</span> chooses again.</td></tr>
-      <tr><td><span class="btn primary">Validate vN</span></td><td>Saves the version with the kept settings and makes it the session's reference setup, kept in the track memory.</td></tr>
+      <tr><td><span class="btn primary">Validate vN</span></td><td>Save the selected settings. The message says whether the reference was stored for future sessions.</td></tr>
       <tr><td><span class="btn plain">Modify…</span> then <span class="btn go">Kept</span> / <span class="btn danger">Refused</span></td><td>Refuses one particular setting of the version (see <a href="#effects">Validate or modify</a>).</td></tr>
-      <tr><td><span class="btn plain">Validate without trying</span></td><td>The same without trying it: the version is saved and put in the car.</td></tr>
-      <tr><td><span class="btn plain">Start over (do not keep vN)</span></td><td>In the step card, the circular-arrow icon next to the main button (its name shows on hover). The version is neither kept nor reused, and is never proposed again. If it is in the car, the previous setup (your reference, or the backup copy made before the trial) is put back. An already validated version gives its place back to your previous reference; its file goes to the Windows Recycle Bin as soon as the car is stopped. The button turns red when the version is actually slower.</td></tr>
+      <tr><td><span class="btn plain">Validate without trying</span></td><td>Save the verified selection and request a load.</td></tr>
+      <tr><td><span class="btn plain">Start over</span></td><td>Discard the version. In the pits, SetupLab can reload the previous reference or the backup made before the trial if still available. See automatic cleanup below.</td></tr>
       <tr><td><span class="btn plain">Lock vN</span></td><td>In the step card, the padlock icon. Validates (kept settings) and locks: it is the final setup of this session for this track. Refinement stops; "Unlock", in the MEMORY tab or in the step card, restarts it.</td></tr>
       <tr><td><span class="btn go">Load the … setup into the car</span></td><td>Puts the saved setup in the car, in one click (see <a href="#loading">Loading a setup</a>).</td></tr>
       <tr><td><span class="btn primary">Carry on refining</span> / <span class="btn plain">Lock vN</span></td><td>The question asked after every validation: a new version with your next laps, or the locked version.</td></tr>
@@ -359,9 +362,10 @@
   <p>Loading happens <strong>in the pits, car stopped, setup menu open</strong>; in a race session, also <strong>on the grid before the start</strong> (resume your race, start from your qualifying version, try the race v1). Once the race has started, nothing is loaded before the finish. Next to the green button, SetupLab shows the file to load, the pit state (<em>in the pits</em> or <em>on the grid</em>, <em>car stopped</em>, <em>setup menu open</em>, each in green or orange) and the reason for a refusal.</p>
   <ol>
     <li>Click <span class="btn go">Load the … setup into the car</span>: one click is enough.</li>
-    <li>SetupLab first copies the current setup when that copy is useful (<code>SetupLab_Before_load_….ini</code>, <code>SetupLab_Avant_chargement_….ini</code> in French), loads the file, then checks that the car has the expected setup. No copy is made when the car holds, untouched, a SetupLab setup.</li>
+    <li>SetupLab checks for an available copy of the exact setup or creates and reads back a <code>SetupLab_Before_load_….ini</code> backup. If that check fails, loading is cancelled.</li>
+    <li>After loading, SetupLab checks car settings, including fuel and aids, and waits for CSP to confirm legality. Pending validation, a rejected aid, an illegal setup or unobservable values prevent full confirmation.</li>
   </ol>
-  <div class="note">Only a file written by SetupLab can be loaded: it recognises it by its name and the fingerprint of its content. A file changed since then is refused, except your reference when you choose <span class="btn primary">Resume my reference as it is now</span>; saved again from AC's menu with the same settings, it stays the reference.</div>
+  <div class="note">SetupLab checks file name, contents and origin. To use a changed reference, explicitly adopt it. Unlock a locked reference first. A fuel change alone makes two versions different.</div>
 </section>
 
 <section id="times">
@@ -398,6 +402,8 @@
 <section id="changes">
   <h2>12. Your own changes in the pits</h2>
   <p>After a load by SetupLab, you can adjust the setup to your taste. SetupLab detects it at the next discovery and <strong>keeps each adjusted setting at your value</strong> in the next computations, like the refused settings (on a wet track, a refused ABS or traction control level is no longer proposed). <span class="btn plain">Release your changes</span> gives them back to the computation. Fuel does not count as a change.</p>
+  <p>If your changes improve your actual lap times, SetupLab can save a new version while stationary. It rechecks the reference and keeps its fuel and brake bias. If the car has different settings, load the new version to apply them. A locked reference stays protected.</p>
+  <p>While stopped in the pits, SetupLab suspends telemetry sampling and can still confirm your last lap. Session counters and average fuel consumption reset when you restart the session.</p>
 </section>
 
 <section id="memory">
@@ -407,20 +413,24 @@
 
 <section id="race">
   <h2>14. Race setup</h2>
-  <p>The race setup comes <strong>after a validated SetupLab qualifying setup</strong> (at least a v1): it starts from it, and your laps with it give your pace. Until there is one, the <strong>RACE</strong> tab offers <span class="btn primary">Go to the QUALIFYING tab</span>. Then:</p>
+  <p>To prepare a race from practice or qualifying, first validate a <strong>SetupLab qualifying setup</strong> for the current car, layout and track state. Your laps with that setup establish your pace. You can also resume a validated race setup. If you start directly in a race session, see “During a race” below.</p>
   <ol>
-    <li><strong>Race start</strong>: the tab lists your validated qualifying versions on this track (v1, v2, v3…), including those from an earlier AC launch. <span class="btn primary">Start from qualifying vN</span> puts it in the car and starts the race refinement, in one click. Your other SetupLab qualifying setups are still recognised if you load them from AC's setup menu.</li>
-    <li><span class="btn plain">Resume my race vN</span>: a validated race setup goes back into the car and its refinement carries on from it (numbering continues).</li>
-    <li><strong>Race lap count</strong>, with the slider (Ctrl + click to type it), kept for this car on this track. The lap count planned by the session is shown.</li>
+    <li>On the <strong>RACE</strong> tab, choose a validated qualifying version (v1, v2, v3…), including one from a previous AC session. Click <span class="btn primary">Start from qualifying vN</span>. You can also load the setup from the AC menu. SetupLab checks the file and settings. A trial or a qualifying name alone is insufficient.</li>
+    <li>To continue an existing race plan, click <span class="btn plain">Resume my race vN</span>. SetupLab requests the validated race setup and continues the version numbering.</li>
+    <li>Choose the <strong>race lap count</strong>. Use Ctrl + click to type it. Changing distance requires a new calculation, including for a pending trial. Wait for storage confirmation before counting on this value for the next visit.</li>
   </ol>
-  <p>The computation then simulates the full stint: fuel load, tyre wear per axle, traffic (DRS in dirty air). The compound is only changed if wear has been measured. With SetupLab active, the first race version is computed straight away, without extra laps: your laps with this setup were driven in qualifying. This also holds while qualifying is being refined: the race then becomes the active refinement and starts from the qualifying setup in the car (v1, v2…), without waiting for a next qualifying version; qualifying keeps its versions and can be resumed from the QUALIFYING tab. A qualifying computation in progress is interrupted so the race starts at once; it is redone when qualifying is resumed. The next race versions wait for the minimum of clean laps. When SetupLab loads the race setup (one click in the pits), the selected quick pit preset gets its pressures and tyres, so a tyre change is planned at the stop; fuel and repairs stay yours.</p>
+  <p>For a timed race, SetupLab rounds up to whole laps, adds one lap as a margin and includes any extra lap required by the rules. At 69.6 seconds per lap, 29 minutes give 25 laps plus one lap of margin. A manual entry takes priority for the current session. When a race restarts, check the distance read from the session.</p>
+  <p>You can adjust the lap count while SetupLab checks the car. The calculation waits for confirmation and uses the latest distance. If the game fails to apply the selected setup, SetupLab cancels that start and goes into standby. Check the file and settings in the AC menu before trying again. The first race proposal can start from this base. Later versions use the configured refinement minimums.</p>
+  <p>The stint calculation considers fuel, wear and traffic. A new fuel load alone can justify a proposal. Range uses full consumption even above the simulation limit. A tank too small for one lap blocks the proposal. Reduced reserves and an unstable ERS estimate have separate warnings.</p>
+  <p>After loading a race setup, check the four pressures and compound in the selected pit preset. The panel distinguishes “Read back”, “Incomplete” and “Not written”. A clamped, missing, locked or refused value may leave the strategy incomplete. Fuel and repairs stay unchanged.</p>
+  <p>Keep the car stationary and leave the same preset selected until confirmation. A session change interrupts setup verification. Moving, leaving the pit box or switching presets suspends the remaining changes. Check any values already applied before driving away.</p>
   <h3>During a race</h3>
   <p>In a race you start directly on the grid, without going through the setup menu. Open the <strong>SetupLab Track</strong> window from the CSP app bar: it is the same interface, usable while driving. In the <strong>RACE</strong> tab, <span class="btn primary">Refine during the race</span> (or SetupLab Active) starts the race refinement:</p>
   <ul>
     <li>it starts from the <strong>setup in the car</strong>, without a SetupLab qualifying setup; the lap count is read from the session (estimated for a timed race);</li>
     <li>the click <strong>turns SetupLab on</strong> (Active toggle), like choosing a qualifying start;</li>
     <li>the setup you load or change in AC's setup menu, car stopped, is <strong>read again on its own</strong> (about 1.5 s) and becomes the base of the refinement, whatever it is (fuel and brake bias excluded);</li>
-    <li>your <strong>race laps count, traffic and incidents included</strong> (off-track, cut, spin, slide, wheel lock-up, impact, lap invalidated by AC): pace, fuel use, wear, tyres. Such a lap is never used for the calibration or the qualifying lap; outside a race session it is still rejected. A lap through the pit lane, after the car was reset to the track, or after the chequered flag does not count;</li>
+    <li>Race pace can include traffic and incidents. Neutralised laps, changes in weather state and ABS changes are excluded from comparisons and consumption even when AC times a lap. Only clean laps are used for calibration. Session averages are separate from history.</li>
     <li>during the race session SetupLab <strong>only analyses</strong> your laps: the setup is <strong>computed once, at the finish</strong>, a few seconds after your own chequered flag (not the leader's), from the whole race. Exceptions: the "Compute the race setup" button, and, before the start, starting from a SetupLab qualifying version (its v1 is computed at once so you can try it in the pits). Once the race has started, <strong>nothing is loaded into the car</strong>, pit stop included: no "Try", and "Validate" only saves the file, for your next race. Before the start, nothing changes: you can still start from the qualifying version of your choice and try the race v1 in the pits;</li>
     <li>at the <strong>finish</strong>, a single announcement: "race setup vN for your next race", based on the laps of this race. Sort its settings ("Modify…") and validate it: it becomes your race reference on this track.</li>
   </ul>
@@ -434,7 +444,8 @@
 
 <section id="rain">
   <h2>16. Rain</h2>
-  <p>CSP rain, and Pure's rain, which goes through CSP, is read directly. As soon as the track gets wet, every computation proposes a <strong>wet setup</strong>: compound chosen between slicks, intermediates and wets; pressures for cooler tyres; wing and settings optimised with wet grip; stricter traction control and ABS. Wet laps calibrate a model separate from the dry one. A lap during which the whole track dries or gets wet is timed, but not used for calibration. The track only switches between dry and wet after the new state has lasted 20 seconds: a brief reading of water no longer flips the setups.</p>
+  <p>SetupLab reads rain from CSP, including when you use Pure. On the same layout, switching between dry and wet conditions normally takes 20 seconds of consistent readings. If AdvancedIA is in use and confirms the change, this can happen sooner. The first reading sets the initial track state.</p>
+  <p>The <strong>wet setup</strong> calculation compares slicks, intermediates and wets. It adjusts pressures, wing and other settings for wet grip. Traction control and ABS follow your rain settings. Wet laps calibrate a separate model. If the track gets significantly drier or wetter during a lap, AC can still time it. SetupLab excludes that lap from calibration.</p>
   <p><strong>Qualifying tyres</strong>: on a dry track, a qualifying setup uses the softest compound of the mounted range (hypersoft, ultrasoft, supersoft, then soft). A compound you refused with "Modify…", or one imposed in the settings, comes first.</p>
 </section>
 
@@ -445,7 +456,7 @@
     <thead><tr><th>Tab</th><th>Content</th></tr></thead>
     <tbody>
       <tr><td><strong>QUALIFYING</strong></td><td>Refinement and versions (validate or modify), computation, setup name, result (tiles, settings, explanations, charts).</td></tr>
-      <tr><td><strong>RACE</strong></td><td>Locked until there is a SetupLab qualifying setup on this track; then the three conditions of the race setup, and the same for the stint: average lap, fuel, wear, traffic.</td></tr>
+      <tr><td><strong>RACE</strong></td><td>Choose a validated qualifying version or resume a race plan. Set the lap count and review average pace, fuel, wear and traffic. In a race session, you can start with the setup already in the car.</td></tr>
       <tr><td><strong>MEMORY</strong></td><td>The validated or locked setups for this track, to load or unlock.</td></tr>
       <tr><td><strong>MEASURE</strong></td><td>Recorded laps (valid or not, with the reason), model calibration, tyres, track roughness.</td></tr>
       <tr><td><strong>SETTINGS</strong></td><td>Language, app settings (each with its explanation on hover), what SetupLab takes into account (weather, track temperature and grip, slow/medium/fast corners, chicanes, longest straight, share of full throttle and braking) and how every setup setting is handled, dry and wet.</td></tr>
@@ -478,23 +489,26 @@
       <code>Quali</code>, <code>Rennen</code>, <code>Regen</code>, <code>test</code>. Example: <code>SetupLab_Carrera_Lluvia_v3.ini</code>.</li>
     <li>Version numbers continue from one session to the next on the same track, whatever the language.</li>
     <li>The <strong>Setup name</strong> field replaces "SetupLab". Accents and spaces are removed; the kind is not repeated if your name already ends with it.</li>
-    <li><strong>Your best lap</strong> (AC's timing) is added to the end of the name of a kept qualifying version (<code>SetupLab_Quali_v2_1.41.792.ini</code>), with the car stopped, never while driving.</li>
+    <li>When stationary, SetupLab can add the <strong>best comparable lap</strong> to a kept qualifying file name (<code>SetupLab_Quali_v2_1.41.792.ini</code>). Locked references keep their names.</li>
     <li>Never overwritten: a name already taken gets <code>-2</code>, <code>-3</code>…</li>
   </ul>
   <h3>Automatic tidying</h3>
-  <p>With the car stopped, one file at a time, SetupLab sends to the <strong>Windows Recycle Bin</strong> the trial files as soon as their version is in the car, the versions not kept, and the "before load" copies identical to a kept file.</p>
-  <div class="note">SetupLab never touches your own files or the game's: only files it wrote during the session, intact. With CSP 0.2.11, the Recycle Bin is not yet available to apps: these files are then deleted permanently.</div>
+  <p>While stationary, SetupLab can send verified trial files after loading and rejected versions to the <strong>Windows Recycle Bin</strong>. Before recycling a backup, it compares every byte with a kept file for the same car, folder and layout. Trial files queued for removal cannot serve as backups. Rejecting a qualifying version removes it from the race choices even if the file stays on disk.</p>
+  <div class="note">With CSP below 0.3.0 or an unknown version, files stay in place. Writes and loads are suspended in replays or when replay state cannot be read.</div>
 </section>
 
 <section id="never">
   <h2>19. What SetupLab never does</h2>
   <ul>
-    <li>Change the content of a file, or the game physics.</li>
-    <li>Touch your own files.</li>
-    <li>Write without your click: only "Car's default setup" (step 1), "Try", "Save", "Validate", "Lock" and the backup copy before a load write a file; and, car stopped, a new version of a SetupLab setup you changed yourself in the setup menu when it is faster on your own laps (announced on screen; never for a locked setup or during a refinement).</li>
-    <li>Change the car setup without your click in the pits. When it loads a race setup this way, the selected quick pit preset gets its tyre pressures and tyres (a tyre change is then planned at the stop); fuel and repairs stay yours.</li>
-    <li>Send your game or personal data over the Internet (nor to the online server), or run in replays. Its only connection reads, once per launch, the number of the latest version on GitHub (setting can be unticked); an update is only downloaded on your click.</li>
+    <li>Modify game physics or overwrite the contents of an existing setup.</li>
+    <li>Remove a personal setup based on its name alone.</li>
+    <li>Automatically replace a locked reference. Outside refinement, SetupLab can save a faster edit detected from your laps as a new file. This happens while stationary and is announced on screen.</li>
+    <li>Change the car setup without a load request. Check the result shown for each pit preset setting.</li>
+    <li>Send laps or setup files to the server or GitHub. WHK Racing links open only on request.</li>
   </ul>
+  <p><strong>Local data exchange.</strong> The AdvancedIA setting controls whether SetupLab uses that app’s race data. Local status in <code>SetupLab.state</code> remains available to SpotterEngineer independently of that setting.</p>
+  <p>Model revision 6 requires fresh grip and roughness estimates. A large track temperature change or different car data can invalidate a calibration. Previously saved setups are retained.</p>
+  <p>If storage has changed outside SetupLab, saving pauses. Unsaved choices may be lost on exit. For mod names with apostrophes or semicolons, check your references on first launch. Older storage keys could refer to more than one mod, so the app cannot reliably recover the original owner.</p>
 </section>
 
 <section id="faq">
@@ -536,7 +550,7 @@
 
 <footer>
   <div class="inner">
-    SetupLab 1.0 — beta 2.0.7 (<code>1.0.0-beta.2.0.7</code>) · MIT licence ·
+    SetupLab 1.0 — beta 2.0.7.1 (<code>1.0.0-beta.2.0.7.1</code>) · MIT licence ·
     <a href="https://github.com/VincentChevalier44/SetupLab">github.com/VincentChevalier44/SetupLab</a><br>
     Assetto Corsa is a trademark of Kunos Simulazioni. SetupLab is an independent project.
   </div>

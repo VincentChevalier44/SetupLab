@@ -204,7 +204,7 @@
 
 <header class="top">
   <div class="inner">
-    <span class="badge">Version 1.0 — bêta 2.0.7</span>
+    <span class="badge">Version 1.0 — bêta 2.0.7.1</span>
     <p class="switch"><a href="notice.html" hreflang="en">English version</a></p>
     <h1>SetupLab — notice d'utilisation</h1>
     <p class="lead">L'app Custom Shaders Patch qui calcule, explique et affine vos setups dans Assetto Corsa, en se calant sur vos propres tours.</p>
@@ -248,7 +248,7 @@
   <p>Pour chaque couple voiture × circuit, SetupLab calcule :</p>
   <ul>
     <li>un setup de <strong>qualification</strong> : essai, journée circuit, hotlap, time attack, qualification ;</li>
-    <li>un setup de <strong>course</strong> : relais complet, carburant, usure des pneus, trafic. Il part d'un de vos setups de qualification de SetupLab.</li>
+    <li>un setup de <strong>course</strong> : relais complet, carburant, usure des pneus, trafic. Hors séance de course, il part d’un setup de qualification validé pour ce tracé et cet état de piste.</li>
   </ul>
   <p>Il lit les fichiers de la voiture (pneus, aéro, moteur, boîte, freins, suspension, différentiel, DRS, ERS) et la ligne IA du circuit, simule le tour, cherche le meilleur setup et <strong>explique chaque réglage</strong> qu'il propose. Il enregistre vos tours pour <strong>caler son modèle sur votre pilotage</strong>, et affine le setup pendant que vous roulez.</p>
   <div class="note">Vous gardez toujours la main : rien de ce que SetupLab propose n'est enregistré sans votre clic (seules vos propres retouches plus rapides d'un setup SetupLab sont gardées, en nouvelle version, et annoncées), chaque réglage proposé est gardé ou refusé par vous, et le setup de la voiture ne change que sur votre clic, au stand.</div>
@@ -258,11 +258,14 @@
   <h2>2. Installation</h2>
   <ol>
     <li>Prérequis : Assetto Corsa avec <strong>Custom Shaders Patch 0.2.11</strong> (la version gratuite, installée par Content Manager) ou plus récent, previews payantes comprises.</li>
-    <li>Décompresser l'archive <code>SetupLab-1.0.0-beta.2.0.7.zip</code> dans <code>assettocorsa/apps/lua/</code> : elle contient déjà le dossier <code>SetupLab/</code>. Au final, <code>assettocorsa/apps/lua/SetupLab/</code> contient <code>SetupLab.lua</code> et <code>manifest.ini</code> (pas de dossier <code>SetupLab</code> dans un autre <code>SetupLab</code>). Pour mettre à jour : fermer Assetto Corsa, <strong>supprimer l'ancien dossier <code>apps/lua/SetupLab</code></strong>, puis décompresser la nouvelle archive. Vos réglages, la mémoire des circuits et vos setups sont gardés : ils sont rangés hors de ce dossier. Depuis la 1.5.4, SetupLab peut aussi se mettre à jour lui-même (voir plus bas).</li>
+    <li>Fermez complètement Assetto Corsa. Pour une installation existante, déplacez tout le dossier <code>SetupLab</code> vers un emplacement de sauvegarde hors de <code>apps/lua/</code>. Gardez vos documents locaux, en particulier le dossier <code>Notice-SetupLab</code>.</li>
+    <li>Décompressez l’archive <code>SetupLab-1.0.0-beta.2.0.7.1.zip</code> dans <code>assettocorsa/apps/lua/</code>. Les fichiers <code>SetupLab.lua</code> et <code>manifest.ini</code> doivent être directement dans <code>SetupLab/</code>. Conservez la sauvegarde jusqu’à vérification en jeu. Les setups et les données de CSP sont stockés séparément.</li>
     <li>En jeu, ouvrir <strong>SetupLab</strong> depuis la barre d'apps ou l'écran de setup. Trois autres fenêtres existent : <strong>SetupLab Track</strong> (la même interface, ouverte depuis la barre d'apps en roulant : en course, on part sur la grille), <strong>SetupLab Overlay</strong> (en piste) et <strong>SetupLab Debug</strong> (diagnostic).</li>
   </ol>
-    <h3>Mise à jour en jeu</h3>
-  <p>Depuis la bêta 1.5.4, une fois par lancement d'AC, SetupLab lit sur GitHub le numéro de la dernière version publiée (réglage <strong>Vérifier les mises à jour au lancement</strong>, onglet RÉGLAGES, coché par défaut). Si elle est plus récente, la ligne « Mise à jour disponible » apparaît en haut de la fenêtre avec <span class="btn go">Mettre à jour</span>, à cliquer au stand, voiture arrêtée. Rien n'est téléchargé sans ce clic. SetupLab télécharge alors l'archive de la release, vérifie sa taille et son empreinte SHA-256, contrôle son contenu, puis remplace les fichiers de l'app d'un coup (ceux d'avant sont remis en cas d'échec) ; les fichiers de l'ancienne version qui n'existent plus partent à la Corbeille. CSP recharge ensuite SetupLab, qui revient en veille. Aucune donnée de jeu ni personnelle n'est envoyée ; GitHub voit seulement votre adresse IP, comme pour toute page web.</p>
+  <p>La fenêtre <strong>SetupLab Debug</strong> indique le temps de calcul de SetupLab par image. P95 et P99 indiquent le temps sous lequel se situent respectivement 95 % et 99 % des mesures. Les valeurs sont calculées sur les 600 dernières images mesurées, à partir de 100 mesures. Le compteur repart à zéro si vous changez de voiture, de tracé, de séance ou d’utilisation des données d’AdvancedIA. Ces chiffres couvrent uniquement le travail de SetupLab.</p>
+  <h3>Mise à jour en jeu</h3>
+  <p>Le réglage <strong>Vérifier les mises à jour au lancement</strong> autorise la lecture du numéro de version sur GitHub une fois par lancement. Une version publique plus récente peut être installée avec <span class="btn go">Mettre à jour</span>, voiture arrêtée au stand. GitHub reçoit les informations habituelles de connexion, dont votre adresse IP. Le téléchargement de l’archive se fait sur ce clic.</p>
+  <p>SetupLab vérifie la taille, l’empreinte SHA-256 et le contenu du paquet. Il relit les copies de sauvegarde et les fichiers installés avant de demander le redémarrage. En cas d’erreur, il tente une restauration. Si celle-ci est incomplète, fermez le jeu et réinstallez manuellement. Si CSP ne peut pas relancer l’application après installation, un message vous invite à redémarrer Assetto Corsa. Un ancien fichier retiré du paquet reste en place si son contenu ne peut pas être confirmé avec l’ancien <code>files.sha256</code>.</p>
   <p>La fenêtre SetupLab fonctionne comme un zoom net : la rétrécir réduit tout en proportion, mise en page complète gardée, jusqu'à 390 × 390 pixels. Le réglage <strong>Taille du texte de la fenêtre</strong> (onglet RÉGLAGES, Affichage, de 0,5 à 1,5, 0,85 par défaut) fixe la taille la plus grande ; une fenêtre plus large élargit la page sans grossir le texte. Le texte reste net à toutes les tailles.</p>
   <p>En ligne, SetupLab fonctionne <strong>exactement comme hors ligne</strong>, dans toutes les séances (réglage <strong>Actif en ligne</strong>, onglet RÉGLAGES, coché par défaut : le décocher si le règlement d'une ligue interdit les apps ; SetupLab se met alors en pause en ligne). Rien n'est envoyé au serveur ; un setup imposé par le serveur ne se charge pas. En replay, il n'écrit, ne range et ne charge rien.</p>
 </section>
@@ -282,7 +285,7 @@
   <h2>4. Premier lancement</h2>
   <ol>
     <li>Lancer une séance, hors ligne ou en ligne, et ouvrir SetupLab <strong>voiture au stand</strong> : c'est là qu'il mesure la hauteur de caisse de référence.</li>
-    <li>Attendre « <strong>Découverte terminée</strong> ». L'en-tête indique la voiture, le circuit, la séance détectée, la source des données et l'état du modèle (calibré ou non).</li>
+    <li>Attendez « <strong>Découverte terminée</strong> ». L’en-tête indique la voiture, le circuit, la séance, la source des données et l’état du modèle. En affichage Racing 26, survolez le nom <strong>SetupLab</strong> pour lire les noms et identifiants complets ainsi que les conditions de séance. La température et l’adhérence affichées suivent la séance. Un calcul en cours conserve les conditions de son lancement.</li>
     <li>La carte <strong>Étape N/4</strong>, toujours en haut de la fenêtre, dit à chaque instant ce qu'il faut faire, avec le bouton de l'étape. Étape 1 : choisir le setup de départ.</li>
   </ol>
   <p>Un setup modifié dans le menu, ou une nouvelle séance, relance la découverte tout seul.</p>
@@ -297,7 +300,7 @@
       <span class="btn plain">Setup par défaut de la voiture</span> (chaque réglage à la valeur par défaut de la voiture, écrit dans <code>SetupLab_Defaut.ini</code> ; carburant, composé et réglages propres au script de la voiture restent tels quels), ou
       <span class="btn primary">Reprendre ma référence vN</span> (votre setup validé sur ce circuit ; si ce fichier a été réenregistré depuis le menu de setup d'AC avec d'autres réglages, l'étape 1 le dit et propose <span class="btn primary">Reprendre ma référence telle qu'elle est</span>, qui la garde comme référence avec ses réglages actuels). Le choix active SetupLab et met ce setup dans la voiture, dans le même clic.</span></li>
     <li><b>Rouler</b><span>Après le minimum de tours propres (voir <a href="#minimum">Minimum</a>), SetupLab a le minimum d'informations : il l'annonce une fois en haut de l'écran (« v2 en préparation ») et <strong>continue d'analyser vos tours</strong> tant que vous restez en piste. À votre <strong>retour au stand</strong>, la version est annoncée prête.</span></li>
-    <li><b>Essayer</b><span><span class="btn primary">Essayer v2</span> met le setup proposé dans la voiture, en un clic, au stand. Son fichier d'essai part à la Corbeille dès que le chargement est vérifié : rien n'est gardé avant la validation. Roulez au moins un tour propre avec. <span class="btn plain">Recommencer</span> remet le setup d'avant dans la voiture.</span></li>
+    <li><b>Essayer</b><span>Au stand, <span class="btn primary">Essayer v2</span> demande le chargement de la sélection. Vérifiez le message de confirmation avant de rouler. Faites au moins un tour propre. Pour revenir au setup précédent, utilisez <span class="btn plain">Recommencer</span> si le fichier reste disponible.</span></li>
     <li><b>Valider</b><span><span class="btn primary">Valider v2</span> la garde telle quelle, dans un nouveau fichier <code>…_v2.ini</code>. Pour refuser un réglage précis (par exemple l'aileron arrière) et garder le reste : <span class="btn plain">Modifier…</span> (voir <a href="#effets">Valider ou modifier</a>) ; la version gardée remplace alors l'essai dans la voiture. Elle devient votre référence pour ce circuit. SetupLab demande ensuite, à chaque validation : <span class="btn primary">Continuer l'affinage</span> (une nouvelle version avec vos prochains tours, à partir d'elle) ou <span class="btn plain">Figer v2</span>.</span></li>
   </ol>
   <div class="tip">Tant qu'une version est en essai, SetupLab ne propose rien d'autre : validez-la ou recommencez d'abord. Un setup n'est proposé que s'il fait gagner au moins 0,05 s au tour. <span class="btn plain">Changer de départ</span>, sous la carte d'étape, repart d'un autre setup.</div>
@@ -306,13 +309,13 @@
 
 <section id="effets">
   <h2>6. Valider ou modifier</h2>
-  <p>Sous chaque version, une ligne résume ses changements (« 7 réglages changés ») ; tous, avec leur ancienne et leur nouvelle valeur et leur gain prévu, sont au survol. Tout est gardé par défaut : un clic sur <span class="btn primary">Valider vN</span> suffit.</p>
+  <p>La liste montre les changements de chaque version. Tous sont sélectionnés au départ. Quand vous en refusez un, SetupLab simule de nouveau les réglages gardés. Le gain est celui de la combinaison retenue. Un réglage indispensable reste sélectionné. Attendez la fin de la vérification avant d’enregistrer la proposition. Une combinaison impossible ne peut pas être validée.</p>
   <ul>
     <li><span class="btn plain">Modifier…</span> ouvre la liste, <strong>réglage par réglage</strong>, sous le titre de sa famille (aéro, pneus, géométrie, suspension, transmission, freins, moteur, aides). Un clic sur <span class="btn go">Gardé</span> le rend <span class="btn danger">Refusé</span>, et inversement. <span class="btn plain">Tout garder</span> annule les refus.</li>
     <li>Un réglage <strong>refusé</strong> garde son ancienne valeur dans la version validée, <strong>et dans les calculs suivants</strong> : il apparaît dans « Vos retouches gardées » et revient au calcul avec <span class="btn plain">Libérer vos retouches</span>. Les autres réglages de sa famille prennent leur nouvelle valeur.</li>
-    <li><span class="btn primary">Valider vN</span> écrit la version, avec les réglages gardés, dans un nouveau fichier. Avec des réglages refusés, cette version gardée remplace l'essai dans la voiture.</li>
+    <li><span class="btn primary">Valider vN</span> enregistre la sélection vérifiée. Le message de chargement vous indique si ces réglages sont effectivement dans la voiture.</li>
     <li>Aucun réglage gardé : la validation est refusée ; « Recommencer » pour ne pas garder la version.</li>
-    <li><span class="btn plain">Valider sans essai · la met dans la voiture</span> enregistre tout de suite la version et la met dans la voiture.</li>
+    <li><span class="btn plain">Valider sans essai</span> permet de conserver la sélection vérifiée et de demander son chargement directement.</li>
     <li>Après chaque validation, SetupLab demande : <span class="btn primary">Continuer l'affinage</span> ou <span class="btn plain">Figer vN</span>. Rien de nouveau n'est calculé avant votre réponse.</li>
   </ul>
 </section>
@@ -325,7 +328,7 @@
     <li><strong>tours propres avant une proposition</strong> avec le setup actuellement dans la voiture, curseur de 0 (tout de suite) à 10 (2 par défaut) ;</li>
     <li><strong>minutes de roulage minimum</strong> (0 par défaut : sans), en piste, voiture en mouvement.</li>
   </ul>
-  <p>Les deux doivent être atteints. Ils sont comptés de nouveau après chaque chargement. La progression s'affiche dans la carte d'étape et dans l'overlay (« minimum avant une proposition : 1/2 tours propres »).</p>
+  <p>Ces deux minimums se calculent dans la séance en cours, pour un même setup et un même état de piste. Après chargement ou changement entre piste sèche et mouillée, vérifiez la progression dans la carte d’étape et dans l’overlay.</p>
 </section>
 
 <section id="boutons">
@@ -334,12 +337,12 @@
   <table>
     <thead><tr><th>Bouton</th><th>Effet</th></tr></thead>
     <tbody>
-      <tr><td><span class="btn primary">Essayer vN</span></td><td>Met le setup proposé dans la voiture, en un clic, au stand. Son fichier d'essai part à la Corbeille dès le chargement vérifié : rien n'est gardé avant la validation.</td></tr>
+      <tr><td><span class="btn primary">Essayer vN</span></td><td>Au stand, demande le chargement de la sélection vérifiée. Un fichier d’essai reste distinct d’une référence validée.</td></tr>
       <tr><td><span class="btn primary">Mon setup actuel</span> / <span class="btn plain">Setup par défaut de la voiture</span> / <span class="btn primary">Reprendre ma référence</span></td><td>Étape 1 : le setup dont SetupLab part (voir <a href="#cycle">Les 4 étapes</a>). <span class="btn plain">Changer de départ</span> pour choisir de nouveau.</td></tr>
-      <tr><td><span class="btn primary">Valider vN</span></td><td>Enregistre la version avec les réglages gardés et en fait le setup de référence de la séance, gardé dans la mémoire du circuit.</td></tr>
+      <tr><td><span class="btn primary">Valider vN</span></td><td>Enregistre les réglages retenus. Le message précise si la référence est conservée pour les prochaines séances.</td></tr>
       <tr><td><span class="btn plain">Modifier…</span> puis <span class="btn go">Gardé</span> / <span class="btn danger">Refusé</span></td><td>Refuse un réglage précis de la version (voir <a href="#effets">Valider ou modifier</a>).</td></tr>
-      <tr><td><span class="btn plain">Valider sans essai</span></td><td>La même chose sans l'essayer : la version est enregistrée et mise dans la voiture.</td></tr>
-      <tr><td><span class="btn plain">Recommencer (ne pas garder vN)</span></td><td>Dans la carte d'étape, l'icône en flèche circulaire à côté du bouton principal (son nom s'affiche au survol). La version n'est ni gardée ni réutilisée, et ne sera jamais reproposée. Si elle est dans la voiture, le setup d'avant (votre référence, ou la copie de sauvegarde faite avant l'essai) y est remis. Une version déjà validée rend sa place à votre référence d'avant ; son fichier part à la Corbeille de Windows dès que la voiture est arrêtée. Le bouton passe en rouge quand la version est plus lente en réalité.</td></tr>
+      <tr><td><span class="btn plain">Valider sans essai</span></td><td>Enregistre la sélection vérifiée et demande son chargement.</td></tr>
+      <tr><td><span class="btn plain">Recommencer</span></td><td>Écarte cette version. Au stand, SetupLab peut recharger la référence précédente ou la sauvegarde faite avant l’essai si elle est encore disponible. Voir le rangement automatique ci-dessous.</td></tr>
       <tr><td><span class="btn plain">Figer vN (cadenas)</span></td><td>Dans la carte d'étape, l'icône cadenas. Valide (réglages gardés) et verrouille : c'est le setup final de cette séance pour ce circuit. L'affinage s'arrête ; « Déverrouiller », dans l'onglet MÉMOIRE ou dans la carte d'étape, le relance.</td></tr>
       <tr><td><span class="btn go">Charger le setup … dans la voiture</span></td><td>Met le setup enregistré dans la voiture, en un clic (voir <a href="#chargement">Charger un setup</a>).</td></tr>
       <tr><td><span class="btn primary">Continuer l'affinage</span> / <span class="btn plain">Figer vN</span></td><td>La question posée après chaque validation : une nouvelle version avec vos prochains tours, ou la version verrouillée.</td></tr>
@@ -360,9 +363,10 @@
   <p>Le chargement se fait <strong>au stand, voiture arrêtée, menu de setup ouvert</strong> ; en séance de course, aussi <strong>sur la grille avant le départ</strong> (reprendre sa course, partir de sa qualif, essayer la v1 de course). Une fois la course lancée, rien n'est chargé avant l'arrivée. À côté du bouton vert, SetupLab affiche le fichier à charger, l'état du stand (<em>au stand</em> ou <em>sur la grille</em>, <em>voiture arrêtée</em>, <em>menu de setup ouvert</em>, chacun en vert ou en orange) et la raison d'un refus.</p>
   <ol>
     <li>Cliquer <span class="btn go">Charger le setup … dans la voiture</span> : un clic suffit.</li>
-    <li>SetupLab copie d'abord le setup en cours quand cette copie sert (<code>SetupLab_Avant_chargement_….ini</code>, <code>SetupLab_Before_load_….ini</code> en anglais), charge le fichier, puis vérifie que la voiture a bien le setup prévu. La copie n'est pas faite quand la voiture a, sans retouche, un setup de SetupLab.</li>
+    <li>SetupLab vérifie qu’un fichier du même setup est encore disponible ou crée et relit une sauvegarde <code>SetupLab_Avant_chargement_….ini</code>. Si cette vérification échoue, le chargement est annulé.</li>
+    <li>Après le chargement, SetupLab contrôle les valeurs de la voiture, dont le carburant et les aides, et la légalité indiquée par CSP. Une validation en cours, une aide refusée, un état illégal ou des valeurs non observables empêchent une confirmation complète.</li>
   </ol>
-  <div class="note">Seul un fichier écrit par SetupLab peut être chargé : il le reconnaît à son nom et à l'empreinte de son contenu. Un fichier modifié depuis est refusé, sauf votre référence si vous choisissez <span class="btn primary">Reprendre ma référence telle qu'elle est</span> ; réenregistrée depuis le menu d'AC aux mêmes réglages, elle reste la référence.</div>
+  <div class="note">SetupLab vérifie le nom, le contenu et la provenance du fichier. Pour reprendre une référence modifiée, choisissez explicitement de l’adopter. Si elle est figée, déverrouillez-la d’abord. Un changement de carburant suffit à différencier deux fichiers.</div>
 </section>
 
 <section id="temps">
@@ -399,6 +403,8 @@
 <section id="retouches">
   <h2>12. Vos retouches au stand</h2>
   <p>Après un chargement par SetupLab, vous pouvez retoucher le setup à votre goût. SetupLab le détecte à la découverte suivante et <strong>garde chaque réglage retouché à votre valeur</strong> dans les calculs suivants, comme les réglages refusés (sur piste mouillée, un niveau d'ABS ou d'antipatinage refusé n'est plus proposé). <span class="btn plain">Libérer vos retouches</span> les rend au calcul. Le carburant n'est pas une retouche.</p>
+  <p>Si vos retouches améliorent vos chronos réels, SetupLab peut enregistrer une nouvelle version à l’arrêt. Il vérifie la référence et conserve son carburant et sa répartition de freinage. Si ces valeurs diffèrent de celles de la voiture, chargez la nouvelle version pour l’appliquer. Une référence figée reste protégée.</p>
+  <p>À l’arrêt dans les stands, SetupLab suspend les échantillons de télémétrie. Il peut encore confirmer le dernier tour. Les compteurs de la séance et la consommation moyenne repartent à zéro si vous recommencez la séance.</p>
 </section>
 
 <section id="memoire">
@@ -408,20 +414,24 @@
 
 <section id="course">
   <h2>14. Setup de course</h2>
-  <p>Le setup de course se fait <strong>après un setup de qualification de SetupLab validé</strong> (au moins une v1) : il part de lui, et vos tours avec lui donnent votre rythme. Tant qu'il n'y en a aucun, l'onglet <strong>COURSE</strong> propose <span class="btn primary">Aller à l'onglet QUALIF</span>. Ensuite :</p>
+  <p>Pour préparer une course depuis les essais ou les qualifications, commencez par valider un <strong>setup de qualification SetupLab</strong> pour la voiture, le tracé et l’état de piste actuels. Vos tours avec lui donnent votre rythme. Vous pouvez aussi reprendre un setup de course déjà validé. Pour un départ directement en séance de course, voir « Pendant une course » ci-dessous.</p>
   <ol>
-    <li><strong>Départ de la course</strong> : l'onglet liste vos versions de qualification validées sur ce circuit (v1, v2, v3…), même celles d'un lancement d'AC précédent. <span class="btn primary">Partir de la qualif vN</span> la met dans la voiture et lance l'affinage de la course, en un clic. Vos autres setups de qualification de SetupLab restent reconnus si vous les chargez depuis le menu de setup d'AC.</li>
-    <li><span class="btn plain">Reprendre ma course vN</span> : un setup de course validé revient dans la voiture et son affinage reprend de lui (la numérotation continue).</li>
-    <li><strong>Nombre de tours de la course</strong>, au curseur (Ctrl + clic pour le saisir au clavier), gardé pour cette voiture sur ce circuit. Le nombre de tours prévu par la séance est rappelé.</li>
+    <li>Dans <strong>COURSE</strong>, choisissez une qualification validée (v1, v2, v3…), y compris lors d’un lancement précédent du jeu. Cliquez sur <span class="btn primary">Partir de la qualif vN</span>. Vous pouvez aussi la charger depuis le menu d’AC. SetupLab vérifie le fichier et les réglages. Un essai ou le mot « Qualif » dans le nom ne suffit pas.</li>
+    <li>Pour continuer une course existante, cliquez sur <span class="btn plain">Reprendre ma course vN</span>. SetupLab demande le chargement du setup validé et conserve la numérotation.</li>
+    <li>Choisissez le <strong>nombre de tours</strong>. Avec Ctrl + clic, vous pouvez le saisir au clavier. Une distance modifiée impose un nouveau calcul, y compris pour un essai en attente. Attendez la mention d’enregistrement avant de compter sur cette valeur à la visite suivante.</li>
   </ol>
-  <p>Ensuite le calcul simule le relais complet : carburant embarqué, usure des pneus par essieu, trafic (DRS dans l'air sale). Le composé n'est changé que si l'usure a été mesurée. SetupLab actif, la première version de course se calcule tout de suite, sans tours de plus : vos tours avec ce setup ont été faits en qualification. C'est vrai aussi pendant l'affinage de la qualification : la course devient alors l'affinage en cours et part du setup de qualification dans la voiture (v1, v2…), sans attendre une version de qualification suivante ; la qualification garde ses versions et se reprend depuis l'onglet QUALIF. Un calcul de qualification en cours est interrompu pour que la course parte tout de suite ; il est refait à la reprise de la qualification. Les versions de course suivantes attendent le minimum de tours propres. Quand SetupLab charge le setup de course (un clic au stand), le preset sélectionné du menu d'arrêt rapide prend ses pressions et ses pneus : un changement de pneus est donc prévu à l'arrêt ; carburant et réparations restent les vôtres.</p>
+  <p>Pour une course au temps, SetupLab arrondit le nombre de tours au supérieur, ajoute un tour de marge et tient compte du tour supplémentaire éventuel. À 69,6 secondes par tour, 29 minutes donnent 25 tours et un tour de marge. Une distance saisie manuellement reste prioritaire jusqu’au changement de séance. Au redémarrage d’une course, vérifiez la distance relue dans la séance.</p>
+  <p>Vous pouvez ajuster la distance pendant la relecture. Le calcul attend la confirmation du chargement et utilise la dernière distance saisie. Si le jeu n’applique pas le setup choisi, SetupLab annule ce départ et passe en veille. Vérifiez le fichier et les réglages dans le menu d’AC avant de relancer. La première version peut partir de cette base. Les suivantes attendent les minimums définis pour l’affinage.</p>
+  <p>Le calcul du relais tient compte du carburant, de l’usure et du trafic. Une évolution du carburant seul peut justifier une nouvelle version. Au-delà du domaine du simulateur, l’autonomie utilise la consommation complète. Si le réservoir ne permet pas de boucler un tour, la proposition est bloquée. Une réserve réduite et un bilan ERS instable sont signalés séparément.</p>
+  <p>Après un chargement de course, contrôlez le bilan des quatre pressions et du composé dans le préréglage sélectionné du menu d’arrêt. Le bilan distingue « relu », « incomplète » et « non écrit ». Une valeur plafonnée, absente, verrouillée ou refusée peut laisser une stratégie incomplète. Le carburant et les réparations restent inchangés.</p>
+  <p>Gardez la voiture arrêtée et le même préréglage jusqu’à la confirmation. Si la séance change, SetupLab interrompt la vérification du chargement. Un départ, une sortie du stand ou un changement de préréglage suspend les réglages restants. Vérifiez les valeurs déjà appliquées avant de repartir.</p>
   <h3>Pendant une course</h3>
   <p>En course, on part directement sur la grille, sans passer par le menu de setup. Ouvrez alors la fenêtre <strong>SetupLab Track</strong> depuis la barre d'apps de CSP : c'est la même interface, utilisable en roulant. Dans l'onglet <strong>COURSE</strong>, <span class="btn primary">Affiner pendant la course</span> (ou SetupLab actif) lance l'affinage de la course :</p>
   <ul>
     <li>il part du <strong>setup qui est dans la voiture</strong>, sans qualification de SetupLab ; le nombre de tours est lu dans la séance (estimé pour une course au temps) ;</li>
     <li>le clic <strong>active SetupLab</strong> (interrupteur ACTIF), comme le choix d'un départ en qualif ;</li>
     <li>le setup que vous chargez ou modifiez dans le menu de setup d'AC, voiture arrêtée, est <strong>relu tout seul</strong> (environ 1,5 s) et devient la base de l'affinage, quel qu'il soit (carburant et répartition de freinage exclus) ;</li>
-    <li>vos <strong>tours de course comptent, trafic et incidents compris</strong> (sortie de piste, coupe, tête-à-queue, glissade, blocage de roue, choc, tour invalidé par AC) : rythme, consommation, usure, pneus. Un tel tour ne sert jamais à la calibration ni au tour rapide ; hors séance de course, il reste rejeté. Le passage par la voie des stands, la voiture replacée sur la piste et le tour qui suit le drapeau ne comptent pas ;</li>
+    <li>Le rythme de course peut inclure le trafic et les incidents. Les tours neutralisés, les transitions météo et les changements d’ABS sont exclus des comparaisons et de la consommation, même si AC chronomètre le tour. Seuls les tours propres servent à la calibration. La moyenne de séance est distincte de l’historique.</li>
     <li>pendant la séance de course, SetupLab <strong>analyse seulement</strong> vos tours : le setup est <strong>calculé une fois, à l'arrivée</strong>, quelques secondes après votre drapeau (pas celui du premier), d'après toute la course. Exceptions : le bouton « Calculer le setup course », et, avant le départ, partir d'une qualif de SetupLab (sa v1 se calcule tout de suite, pour l'essayer au stand). Une fois le départ donné, <strong>rien n'est chargé dans la voiture</strong>, arrêt au stand compris : pas d'« Essayer », et « Valider » enregistre seulement le fichier, pour votre prochaine course. Avant le départ, rien ne change : vous pouvez encore partir de la qualif de votre choix et essayer la v1 de course au stand ;</li>
     <li>à l'<strong>arrivée</strong>, une seule annonce : « setup course vN pour votre prochaine course », d'après les tours de cette course. Triez ses réglages (« Modifier… ») et validez-la : elle devient votre référence de course sur ce circuit.</li>
   </ul>
@@ -435,7 +445,8 @@
 
 <section id="pluie">
   <h2>16. Pluie</h2>
-  <p>La pluie de CSP, et celle de Pure, qui passe par CSP, est lue directement. Dès que la piste mouille, chaque calcul propose un <strong>setup pluie</strong> : composé choisi entre slicks, intermédiaires et pneus pluie ; pressions pour des pneus plus froids ; aileron et réglages optimisés avec l'adhérence mouillée ; antipatinage et ABS plus stricts. Les tours mouillés calibrent un modèle à part du sec. Un tour pendant lequel toute la piste sèche ou se mouille est chronométré, mais ne sert pas à la calibration. La piste ne passe du sec à la pluie (ou l'inverse) que si le nouvel état dure 20 secondes : une eau lue un instant ne fait plus basculer les setups.</p>
+  <p>SetupLab lit la pluie dans CSP, y compris avec Pure. Sur le même tracé, la transition entre sec et pluie demande généralement 20 secondes de mesures continues. Elle peut être plus rapide quand AdvancedIA est utilisé et confirme le changement. Le premier relevé établit l’état de départ.</p>
+  <p>Le calcul d’un <strong>setup pluie</strong> compare les slicks, les intermédiaires et les pneus pluie. Il adapte les pressions, l’aileron et les réglages à l’adhérence mouillée. L’antipatinage et l’ABS suivent vos réglages de pluie. Les tours mouillés calibrent un modèle distinct. Si la piste sèche ou se mouille nettement pendant un tour, AC peut encore le chronométrer. SetupLab l’écarte de la calibration.</p>
   <p><strong>Pneus de qualification</strong> : sur piste sèche, un setup de qualification prend le composé le plus tendre de la gamme montée (hypersoft, ultrasoft, supersoft, puis soft). Un composé refusé avec « Modifier… », ou imposé dans les réglages, passe avant.</p>
 </section>
 
@@ -446,7 +457,7 @@
     <thead><tr><th>Onglet</th><th>Contenu</th></tr></thead>
     <tbody>
       <tr><td><strong>QUALIF</strong></td><td>Affinage et versions (valider ou modifier), calcul, nom du setup, résultat (tuiles, réglages, explications, graphiques).</td></tr>
-      <tr><td><strong>COURSE</strong></td><td>Verrouillé tant qu'aucun setup de qualification de SetupLab n'existe sur ce circuit ; ensuite les trois conditions du setup de course, et la même chose pour le relais : tour moyen, carburant, usure, trafic.</td></tr>
+      <tr><td><strong>COURSE</strong></td><td>Choix de la qualification validée ou reprise d’une course, nombre de tours, temps moyen, carburant, usure et trafic. En séance de course, le setup dans la voiture peut servir de départ.</td></tr>
       <tr><td><strong>MÉMOIRE</strong></td><td>Les setups validés ou figés de ce circuit, à charger ou à déverrouiller.</td></tr>
       <tr><td><strong>MESURE</strong></td><td>Tours enregistrés (valides ou non, avec la raison), calibration du modèle, pneus, rugosité de la piste.</td></tr>
       <tr><td><strong>RÉGLAGES</strong></td><td>Langue, réglages de l'app (chacun avec son explication au survol), ce que SetupLab prend en compte (météo, température et grip de la piste, virages lents, moyens et rapides, chicanes, plus longue ligne droite, part du tour à pleine charge et au freinage) et prise en compte de chaque réglage du setup, au sec et sous la pluie.</td></tr>
@@ -479,23 +490,26 @@
       <code>Quali</code>, <code>Rennen</code>, <code>Regen</code>, <code>test</code>. Exemple : <code>SetupLab_Carrera_Lluvia_v3.ini</code>.</li>
     <li>Les numéros de version continuent d'une séance à l'autre sur le même circuit, quelle que soit la langue.</li>
     <li>Le champ <strong>Nom du setup</strong> remplace « SetupLab ». Les accents et les espaces sont retirés ; le genre n'est pas répété si votre nom finit déjà par lui.</li>
-    <li><strong>Votre meilleur tour</strong> (chrono d'AC) s'ajoute à la fin du nom d'une version de qualification gardée (<code>SetupLab_Qualif_v2_1.41.792.ini</code>), voiture arrêtée, jamais en roulant.</li>
+    <li>Voiture arrêtée, SetupLab peut ajouter le <strong>meilleur tour comparable</strong> au nom d’une qualification conservée (<code>SetupLab_Qualif_v2_1.41.792.ini</code>). Une référence figée garde son nom.</li>
     <li>Jamais d'écrasement : un nom déjà pris reçoit <code>-2</code>, <code>-3</code>…</li>
   </ul>
   <h3>Rangement automatique</h3>
-  <p>Voiture arrêtée, un fichier à la fois, SetupLab met à la <strong>Corbeille de Windows</strong> les fichiers d'essai dès que leur version est dans la voiture, les versions non gardées et les copies « Avant chargement » identiques à un fichier gardé.</p>
-  <div class="note">SetupLab ne touche jamais à vos propres fichiers ni à ceux du jeu : seulement aux fichiers qu'il a écrits pendant la séance, intacts. Avec CSP 0.2.11, la Corbeille n'existe pas encore pour les apps : ces fichiers sont alors supprimés définitivement.</div>
+  <p>Voiture arrêtée, SetupLab peut envoyer à la <strong>Corbeille de Windows</strong> les essais déjà chargés et les versions écartées dont il reconnaît le contenu. Avant de retirer une sauvegarde, il compare de nouveau chacun de ses octets à ceux d’un fichier conservé pour la même voiture, le même dossier et le même tracé. Un essai en attente de rangement ne suffit jamais à garantir la restauration du setup qui va être remplacé. Une qualification écartée disparaît des choix de course même si son fichier reste sur disque.</p>
+  <div class="note">Avant CSP 0.3.0 ou si sa version est inconnue, les fichiers restent en place. En replay ou si son état est illisible, les écritures et chargements sont suspendus.</div>
 </section>
 
 <section id="jamais">
   <h2>19. Ce que SetupLab ne fait jamais</h2>
   <ul>
-    <li>Modifier le contenu d'un fichier, ou la physique du jeu.</li>
-    <li>Toucher à vos propres fichiers.</li>
-    <li>Écrire sans votre clic : seuls « Setup par défaut de la voiture » (étape 1), « Essayer », « Enregistrer », « Valider », « Figer » et la copie de sauvegarde avant un chargement écrivent un fichier ; et, voiture arrêtée, une nouvelle version d'un setup SetupLab que vous avez retouché vous-même dans le menu de setup quand il est plus rapide sur vos tours (annoncée à l'écran ; jamais pour un setup figé ni pendant un affinage).</li>
-    <li>Changer le setup de la voiture sans votre clic au stand. Quand il charge ainsi un setup de course, le preset sélectionné du menu d'arrêt rapide prend ses pressions et ses pneus (un changement de pneus est alors prévu à l'arrêt) ; carburant et réparations restent les vôtres.</li>
-    <li>Envoyer vos données de jeu ou personnelles sur Internet (ni au serveur en ligne), ou fonctionner en replay. Sa seule connexion lit, une fois par lancement, le numéro de la dernière version sur GitHub (réglage décochable) ; une mise à jour ne se télécharge que sur votre clic.</li>
+    <li>Modifier la physique du jeu ou écraser le contenu d’un setup existant.</li>
+    <li>Supprimer un setup personnel sur la seule foi de son nom.</li>
+    <li>Remplacer automatiquement une référence figée. Hors affinage, SetupLab peut enregistrer dans un nouveau fichier une retouche plus rapide constatée sur vos tours. Il le fait à l’arrêt et vous le signale.</li>
+    <li>Changer les réglages de la voiture sans demande de chargement. Vérifiez le résultat affiché pour chaque réglage du menu d’arrêt.</li>
+    <li>Transmettre les tours ou setups au serveur ou à GitHub. Les liens WHK Racing s’ouvrent uniquement à votre demande.</li>
   </ul>
+  <p><strong>Échanges locaux.</strong> Le réglage AdvancedIA détermine si SetupLab utilise les informations de course de cette application. Indépendamment de ce choix, l’état local <code>SetupLab.state</code> est disponible pour SpotterEngineer.</p>
+  <p>Le modèle de calcul passe à la révision 6. Les anciennes estimations d’adhérence et de rugosité doivent être recalculées. Une température de piste incompatible ou une modification des données de la voiture peut invalider une calibration. Les setups enregistrés sont conservés.</p>
+  <p>Si la mémoire a changé en dehors de SetupLab, les écritures sont suspendues. Les choix en attente peuvent être perdus à la fermeture du jeu. Lorsque le nom d’un mod contient une apostrophe ou un point-virgule, vérifiez vos références au premier lancement. L’ancienne clé de mémoire pouvait désigner plusieurs mods et ne permet pas de retrouver avec certitude le bon propriétaire.</p>
 </section>
 
 <section id="faq">
@@ -537,7 +551,7 @@
 
 <footer>
   <div class="inner">
-    SetupLab 1.0 — bêta 2.0.7 (<code>1.0.0-beta.2.0.7</code>) · Licence MIT ·
+    SetupLab 1.0 — bêta 2.0.7.1 (<code>1.0.0-beta.2.0.7.1</code>) · Licence MIT ·
     <a href="https://github.com/VincentChevalier44/SetupLab">github.com/VincentChevalier44/SetupLab</a><br>
     Assetto Corsa est une marque de Kunos Simulazioni. SetupLab est un projet indépendant.
   </div>

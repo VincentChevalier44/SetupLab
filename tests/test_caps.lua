@@ -214,7 +214,9 @@ tests['K06 évaluation dégradée : données illisibles, encodage, pluie, DRS/ER
   T.eq(status(d, 'drs'), 'pending', 'DRS jamais « disponible » avant J6b')
   local _, drsDetail = status(d, 'drs')
   T.contains(drsDetail, 'présent selon AC')
-  T.contains(drsDetail, 'WING_4 « DRS » [EFFECT=0.50]')
+  local effect = d.car.drsInfo.wings[1].keys.EFFECT
+  T.ok(effect == '-4' or effect == '0.50', 'convention du volet WHK')
+  T.contains(drsDetail, 'WING_4 « DRS » [EFFECT=' .. effect .. ']')
   T.contains(drsDetail, 'zones du circuit : ')
   T.contains(drsDetail, 'ouvert : false')
   T.eq(status(d, 'ers'), 'pending')

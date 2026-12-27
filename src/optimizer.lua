@@ -21,6 +21,7 @@ local CarModel = require('src/car_model')
 local Sim = require('src/laptime_sim')
 local Space = require('src/setup_space')
 local StintSim = require('src/stint_sim')
+local RaceStrategy = require('src/race_strategy')
 local ErsPlan = require('src/ers_plan')
 local Explain = require('src/explain')
 
@@ -559,13 +560,21 @@ function M.gearRef(p, eff, margin)
   if not gearsTuned(p) then return nil end
   local n = eff and eff.gearCount or 0
   if n < 2 or not eff.gearVmax then return nil end
-  return { margin = margin }
+  -- 27/12/2026, vu en jeu : quand toutes les vitesses ont la même liste de rapports, la recherche proposait une 2e et une 3e
+  -- plus courtes que la 1re. Écart demandé entre deux vitesses : une part du plus petit écart de la boîte montée.
+  local least = math.huge
+  for g = 2, n do
+    local a, b = eff.gearVmax[g - 1], eff.gearVmax[g]
+    if Util.isFinite(a) and Util.isFinite(b) and a > 0 then least = min(least, b / a - 1) end
+  end
+  return { margin = margin, step = max(K.gearStepMin, least < math.huge and least * K.gearStepShare or 0) }
 end
 
 -- Pénalité (s) sur la vitesse maxi v du tour simulé de ce setup (ERS compris ; course : air libre, sans DRS ni aspiration ;
 -- tour rapide : DRS compris s'il y en a un) : avant-dernier
 -- rapport assez long pour v (dernier rapport jamais utilisé), dernier rapport trop court pour v + marge (au limiteur, v
--- est plafonnée : la pénalité pousse à rallonger), ou plus long que la fenêtre.
+-- est plafonnée : la pénalité pousse à rallonger), ou plus long que la fenêtre. S'y ajoutent les vitesses dans le désordre ou
+-- trop proches l'une de l'autre.
 function M.gearWindow(eff, ref, v)
   if not (ref and eff and eff.gearVmax and Util.isFinite(v) and v > 0) then return 0 end
   local n = eff.gearCount or 0
@@ -574,6 +583,11 @@ function M.gearWindow(eff, ref, v)
   if not (Util.isFinite(top) and Util.isFinite(prev)) then return 0 end
   local lo = v * (1 + ref.margin)
   local miss = max(0, prev / v - 1) + max(0, 1 - top / lo) + max(0, top / (lo * (1 + K.gearTopTol)) - 1)
+  -- chaque vitesse plus longue que la précédente, avec l'écart demandé
+  for g = 2, ref.step and n or 0 do
+    local a, b = eff.gearVmax[g - 1], eff.gearVmax[g]
+    if Util.isFinite(a) and Util.isFinite(b) and a > 0 then miss = miss + max(0, 1 + ref.step - b / a) end
+  end
   return K.gearWindowSec * 100 * miss
 end
 
@@ -764,14 +778,20 @@ end
 function M.pressureSplit(space, deltas)
   local out = nil
   for _, axle in ipairs({ 'F', 'R' }) do
-    local var = space and space.byKey and space.byKey['pressure' .. axle]
-    if var and var.members and #var.members >= 2 then
-      local d = (deltas and deltas[var.key]) or 0
+    local key = 'pressure' .. axle
+    local adjustable = space and space.byKey and space.byKey[key]
+    local var = adjustable or space and space.fixedByKey and space.fixedByKey[key]
+    if var and var.members and #var.members + #(var.fixedMembers or {}) >= 2 then
+      local d = (adjustable and deltas and deltas[var.key]) or 0
       local lo, hi = math.huge, -math.huge
-      for _, m in ipairs(var.members) do
-        local v = Space.physicalOf(m, m.current + d * m.step)
-        if Util.isFinite(v) then lo, hi = math.min(lo, v), math.max(hi, v) end
+      local function include(members, delta)
+        for _, m in ipairs(members) do
+          local v = Space.physicalOf(m, m.current + delta * m.step)
+          if Util.isFinite(v) then lo, hi = math.min(lo, v), math.max(hi, v) end
+        end
       end
+      include(var.members, d)
+      if var.fixedMembers then include(var.fixedMembers, 0) end
       if hi - lo > 0.05 then
         out = out or {}
         out[#out + 1] = { axle = axle, lo = lo, hi = hi, mean = Space.physical(var, d) }
@@ -797,7 +817,7 @@ end
 
 -- Plan ERS du setup physique courant de p (§8.9) : masque de déploiement fixé pour la recherche (le
 -- plan est refait pour le setup proposé), report sur le tracé grossier. Renvoie le plan, ou nil.
-local function ersPlanFor(p, mode, ctx)
+function M.ersPlanFor(p, mode, ctx)
   if p.ersSpec == nil then return nil end
   local conditions = {}
   for key, value in pairs(p.conditions) do conditions[key] = value end
@@ -817,9 +837,12 @@ function M.ersReport(current, proposed)
       deployed = plan.summary.deployed, recovered = plan.summary.recovered, socStart = plan.socStart,
       socEnd = plan.summary.socEnd, socMin = plan.summary.socMin, capacity = plan.capacity, maxPerLap = plan.maxPerLap,
       zones = plan.zones, fallbackDefault = plan.fallbackDefault, mode = plan.mode,
+      converged = plan.summary.converged, lapsReplayed = plan.summary.lapsReplayed,
+      drift = plan.summary.socEnd and plan.socStart and plan.summary.socEnd - plan.socStart or nil,
     }
   end
-  return { current = view(current), proposed = view(proposed) }
+  return { current = view(current), proposed = view(proposed),
+    uncertain = current.summary.converged == false or proposed.summary.converged == false }
 end
 
 -- Copie sous-échantillonnée d'un profil de vitesse (affichage, §12.1).
@@ -856,6 +879,9 @@ function M.runQuali(p, ctx, state)
   end
   p.fuelDelta, p.fuelLiters, p.fuelTarget, p.fuelNote = M.qualiFuel(args.space, args.settings, perLap, perLapSource == 'CSP')
   -- Composé (D18) au carburant de qualification, puis facteurs de l'optimisation.
+  if args.pinned and args.pinned.fuel and p.fuelDelta and p.fuelDelta < 0 then
+    p.fuelDelta, p.fuelLiters, p.fuelNote = 0, Space.physical(args.space.byKey.fuel, 0), nil
+  end
   state.phase = 'composés'
   p.compound = chooseCompound(p, function() return (evaluateQuali(p, zero, args.track, p.buf, nil, ctx)) end)
   M.tyreBounds(p)
@@ -866,7 +892,7 @@ function M.runQuali(p, ctx, state)
     for _, var in ipairs(p.vars) do p.deltas[var.key] = 0 end
     p.deltas.fuel = p.fuelDelta
     Space.apply(args.space, p.setup, p.deltas)
-    ersCurrent = ersPlanFor(p, 'quali', ctx)
+    ersCurrent = M.ersPlanFor(p, 'quali', ctx)
     if ersCurrent then
       p.conditions.ersSpec = p.ersSpec
       p.simOpts.ersMask = ersCurrent.mask
@@ -993,7 +1019,7 @@ function M.runQuali(p, ctx, state)
     p.deltas.fuel = p.fuelDelta
     Space.apply(args.space, p.setup, p.deltas)
     p.setup.compound = p.compound.slot
-    ers = M.ersReport(ersCurrent, ersPlanFor(p, 'quali', ctx))
+    ers = M.ersReport(ersCurrent, M.ersPlanFor(p, 'quali', ctx))
   end
   return {
     deltas = deltas, changes = changes, chosenJ = state.chosenJ, currentJ = Jc, proposedJ = Jp, drs = drs, ers = ers,
@@ -1021,41 +1047,11 @@ end
 -- renforcées en course (K.raceStabFactor, K.raceRobFactor)
 -- ---------------------------------------------------------------------------
 
--- Écart de crans du réglage FUEL donnant au moins liters (le plus petit), borné à la plage du cran.
-function M.fuelDelta(space, liters)
-  local var = space.byKey.fuel
-  if var == nil then return nil, nil end
-  for d = var.rangeLo, var.rangeHi do
-    local value = Space.physical(var, d)
-    if value and value >= liters - 1e-9 then return d, value end
-  end
-  return var.rangeHi, Space.physical(var, var.rangeHi)
-end
-
--- Nombre de tours de la course : réglage, sinon durée réglée, sinon séance de course du week-end
--- (tours, ou durée : ⌈durée / tour prévu⌉ + 1, plus le tour additionnel) ; à défaut, durée supposée
--- (signalée). Données de séance bornées (D11). Renvoie tours, source, supposée.
-function M.raceLaps(settings, sessions, lapTime)
-  if settings.raceLaps > 0 then return min(settings.raceLaps, K.raceMaxLaps), 'réglage', false end
-  local valid = Util.isFinite(lapTime) and lapTime > 0
-  local function byTime(minutes, extra)
-    return min(K.raceMaxLaps, math.ceil(min(minutes, K.raceMaxMinutes) * 60 / lapTime) + 1 + extra)
-  end
-  if settings.raceMinutes > 0 and valid then
-    return byTime(settings.raceMinutes, 0), 'durée réglée (' .. Util.fmt(settings.raceMinutes, 0) .. ' min)', false
-  end
-  for _, s in ipairs(sessions or {}) do
-    if s.type == K.sessionTypeRace then
-      if s.isTimedRace and Util.isFinite(s.durationMinutes) and s.durationMinutes > 0 and valid then
-        return byTime(s.durationMinutes, s.hasAdditionalLap and 1 or 0),
-          'séance de course (' .. Util.fmt(s.durationMinutes, 0) .. ' min)', false
-      elseif Util.isFinite(s.laps) and s.laps > 0 then
-        return min(floor(s.laps), K.raceMaxLaps), 'séance de course', false
-      end
-    end
-  end
-  return K.raceDefaultLaps, 'supposée : aucune course dans la séance, régler la durée', true
-end
+M.fuelDelta = RaceStrategy.fuelDelta
+M.raceLaps = RaceStrategy.raceLaps
+M.sessionLaps = RaceStrategy.sessionLaps
+M.ruleStintCap = RaceStrategy.ruleStintCap
+M.strategyBlocker = RaceStrategy.blocker
 
 -- Prépare le problème. args : ceux de prepareQuali, plus race = { sessions (séances du week-end),
 -- fuelPerLapCsp?, fuelPerLapMeasured?, kmPerLapF?, kmPerLapR? (mesurés), lapTimeMeasured? (meilleur tour
@@ -1069,150 +1065,6 @@ function M.prepareRace(args)
   return p
 end
 
-local function finitePositive(x)
-  return Util.isFinite(x) and x > 0
-end
-
--- Relais maximal imposé par les règles d'AdvancedIA (1.5.12) : arrêts obligatoires (settings.ruleStops), durée
--- maximale d'un relais (settings.ruleMaxStintMin, au tour prévu). Renvoie le plafond (laps sans règle) et les règles
--- appliquées ({ stops, maxStintMin }, nil sans règle).
-function M.ruleStintCap(laps, settings, lapTime)
-  local cap, rules = laps, nil
-  local stops = settings.ruleStops
-  if Util.isFinite(stops) and stops >= 1 then
-    cap = min(cap, max(1, math.ceil(laps / (floor(stops) + 1))))
-    rules = { stops = floor(stops) }
-  end
-  local minutes = settings.ruleMaxStintMin
-  if Util.isFinite(minutes) and minutes > 0 and Util.isFinite(lapTime) and lapTime > 0 then
-    cap = min(cap, max(1, floor(minutes * 60 / lapTime)))
-    rules = rules or {}
-    rules.maxStintMin = minutes
-  end
-  return cap, rules
-end
-
--- Plan du relais et carburant de course (§10.6).
--- Consommation par tour : mesurée sur un tour du setup de référence, sinon CSP, sinon modèle (marge
--- supplémentaire) ; jamais sous la valeur CSP ; bornée (D11). Inconnue : carburant actuel conservé.
--- Sans mesure ni CSP, le carburant ne descend jamais sous l'actuel (§0.6). Relais limité par le
--- réservoir (plage du cran FUEL), ou par le carburant actuel si le cran n'est pas réglable.
--- Durée : tour prévu = le plus court du meilleur tour mesuré et du tour simulé (facteurs calibrés).
-local function racePlan(p, lapTime, modelPerLap)
-  local args, race = p.args, p.race
-  -- relais maximal d'une règle (audit du 14/11/2026) : converti en tours avec le tour le plus lent des deux, pour ne
-  -- jamais dépasser la durée permise ; la durée de course, elle, avec le plus rapide (plus de tours, plus de carburant)
-  local ruleLap = lapTime
-  if finitePositive(race.lapTimeMeasured) then
-    if race.lapTimeMeasured < lapTime then lapTime = race.lapTimeMeasured else ruleLap = race.lapTimeMeasured end
-  end
-  local laps, lapsSource, assumed = M.raceLaps(args.settings, race.sessions, lapTime)
-  local csp = finitePositive(race.fuelPerLapCsp) and race.fuelPerLapCsp or nil
-  local perLap, source = nil, nil
-  if finitePositive(race.fuelPerLapMeasured) then
-    perLap, source = race.fuelPerLapMeasured, 'mesure'
-  elseif csp then
-    perLap, source = csp, 'CSP'
-  elseif finitePositive(modelPerLap) then
-    perLap, source = modelPerLap, 'modèle'
-  end
-  if perLap and csp and csp > perLap then perLap, source = csp, 'CSP (plancher)' end
-  -- audit R02 (RB04) : une consommation hors domaine est bornée, et c'est dit (source et avertissement)
-  local bounded = nil
-  if perLap and perLap > K.raceMaxFuelPerLap then
-    bounded = perLap
-    perLap, source = K.raceMaxFuelPerLap, source .. ' bornée'
-  end
-  local margin = args.settings.fuelMarginPct / 100 + (source == 'modèle' and K.raceFuelMarginModel or 0)
-  local var = args.space.byKey.fuel
-  local current = p.setup.fuel
-  local need = perLap and perLap * (1 + margin) or 0
-  -- règles de course d'AdvancedIA (1.5.12) : relais plafonné par les arrêts obligatoires et la durée maximale d'un relais
-  local cap, rules = M.ruleStintCap(laps, args.settings, ruleLap)
-  local stintLaps = cap
-  local fuelDelta, fuelStart, note = nil, current, nil
-  -- réserve (14/11/2026, base commune des apps) : un tour et des litres de sécurité en plus du relais
-  local reserveLaps, safety = K.raceFuelReserveLaps, K.raceFuelSafetyLiters
-  local free = laps -- relais permis par le carburant seul (raison des arrêts, relecture du 15/11/2026)
-  local function stintFrom(liters)
-    free = Util.clamp(floor((liters - safety) / need) - reserveLaps, 1, laps)
-    return min(free, cap)
-  end
-  -- faisabilité (audit R02 du 21/12/2026) : « réserve » (relais, tour de réserve et litres de sécurité tenus), « réserve
-  -- réduite » (le relais tient, pas toute la réserve), « impossible » (pas même un tour), « indéterminé » (consommation
-  -- ou capacité inconnue) ; litres manquants et tours possibles réservoir plein
-  local fuelState, missing, possible, full = 'indéterminé', nil, nil, nil
-  local function feasibility(capacity, start)
-    if not (perLap and perLap > 0 and Util.isFinite(capacity) and capacity > 0) then return end
-    full = capacity
-    possible = floor(capacity / perLap + 1e-9)
-    local wanted = (stintLaps + reserveLaps) * need + safety
-    if possible < 1 then
-      fuelState, missing = 'impossible', perLap - capacity
-    elseif Util.isFinite(start) and start + 1e-6 < wanted then
-      fuelState, missing = 'réserve réduite', wanted - start
-    else
-      fuelState = 'réserve'
-    end
-  end
-  if perLap == nil then
-    note = 'consommation inconnue : carburant actuel conservé (rouler un tour pour la mesurer)'
-  elseif var == nil then
-    if need > 0 and current then stintLaps = stintFrom(current) end
-    note = 'carburant non réglable dans le setup : ' .. Util.fmt((laps + reserveLaps) * need + safety, 1) .. ' L nécessaires'
-    feasibility(current, current)
-  else
-    local tank = Space.physical(var, var.rangeHi)
-    if need > 0 and tank and tank > 0 then stintLaps = stintFrom(tank) end
-    local target = (stintLaps + reserveLaps) * need + safety
-    if source == 'modèle' and current and current > target then
-      target = current
-      note = 'consommation estimée par le modèle : carburant jamais réduit sous l\'actuel (§0.6)'
-    end
-    fuelDelta, fuelStart = M.fuelDelta(args.space, target)
-    feasibility(tank, fuelStart)
-  end
-  if fuelState == 'impossible' then
-    note = 'relais impossible : réservoir plein ' .. Util.fmt(full, 1) .. ' L pour ' .. Util.fmt(perLap, 2)
-      .. ' L par tour, il manque ' .. Util.fmt(missing, 1) .. ' L pour boucler un tour'
-  elseif fuelState == 'réserve réduite' then
-    note = 'réserve réduite : ' .. Util.fmt(fuelStart, 1) .. ' L au départ, il manque ' .. Util.fmt(missing, 1)
-      .. ' L pour la réserve (' .. reserveLaps .. ' tour et ' .. Util.fmt(safety, 0) .. ' L)'
-      .. (possible and (' ; ' .. possible .. ' tour(s) au plus réservoir plein') or '')
-  end
-  if bounded then
-    note = (note and (note .. ' ; ') or '') .. 'consommation de ' .. Util.fmt(bounded, 1) .. ' L par tour hors du domaine '
-      .. 'du modèle : bornée à ' .. Util.fmt(K.raceMaxFuelPerLap, 0) .. ' L, carburant à vérifier'
-  end
-  -- raison des arrêts : la règle quand elle en impose plus que le carburant seul
-  local stopsBy = 'réservoir'
-  if rules and max(rules.stops or 0, math.ceil(laps / stintLaps) - 1) > math.ceil(laps / free) - 1 then stopsBy = 'règle' end
-  -- usure : km virtuels par tour mesurés (setup de référence), sinon longueur × taux d'usure (à confirmer)
-  local kmF, kmR, kmSource = race.kmPerLapF, race.kmPerLapR, 'mesure'
-  if not (Util.isFinite(kmF) and Util.isFinite(kmR) and kmF >= 0 and kmR >= 0) then
-    local rate = Util.clamp(Util.finiteOr(race.wearRate, 1), 0, K.maxSessionRate)
-    kmF = args.track.length / 1000 * rate * K.raceWearKmPerLapDefault
-    kmR, kmSource = kmF, 'longueur × taux d\'usure (à confirmer)'
-  end
-  local slip = Util.clamp(Util.finiteOr(race.slipstream, 1), 0, 1)
-  local plan = StintSim.plan({
-    laps = stintLaps, fuelStart = fuelStart, fuelPerLap = perLap or 0, kmPerLapF = kmF, kmPerLapR = kmR,
-    trafficFraction = args.settings.drsTrafficPct / 100, slipstreamDrag = K.raceSlipstreamDrag * slip,
-    dirtyAirLift = K.raceDirtyAirLift, drs = p.drs,
-  })
-  local info = {
-    laps = laps, lapsSource = lapsSource, assumed = assumed, stintLaps = stintLaps,
-    stops = min(laps - 1, max(rules and rules.stops or 0, math.ceil(laps / stintLaps) - 1)),
-    stopsBy = stopsBy,
-    lapTime = lapTime, fuelStart = fuelStart, fuelDelta = fuelDelta, fuelPerLap = perLap, fuelSource = source or 'inconnue',
-    fuelNote = note, margin = margin, reserveLaps = reserveLaps, safetyLiters = safety,
-    fuelState = fuelState, fuelMissing = missing, fuelLapsPossible = possible, fuelPerLapBounded = bounded,
-    kmPerLapF = kmF, kmPerLapR = kmR, kmSource = kmSource,
-    trafficFraction = plan.trafficFraction, slipstream = slip, tyreTemp = 'plateau de la courbe de performance (A19)',
-    drs = p.drs, rules = rules,
-  }
-  return plan, info
-end
 
 -- Calcul complet (dans une tâche découpée) ; mêmes conventions que runQuali.
 function M.runRace(p, ctx, state)
@@ -1232,7 +1084,8 @@ function M.runRace(p, ctx, state)
   if eff == nil then return nil, 'setup actuel non simulable' end
   local first = Sim.run(args.track, eff, p.buf, p.simOpts)
   p.gearRef = M.gearRef(p, eff, K.gearTopMarginRace)
-  local plan, info = racePlan(p, first.time, first.fuel)
+  local plan, info = RaceStrategy.plan(p, first.time, first.fuel)
+  p.racePlan = plan
   p.fuelDelta = info.fuelDelta
   -- ERS : plan de course (régime établi) du setup actuel au carburant de course, masque fixé pour le relais
   local ersCurrent = nil
@@ -1240,18 +1093,20 @@ function M.runRace(p, ctx, state)
     state.phase = 'ERS'
     p.deltas.fuel = p.fuelDelta
     Space.apply(args.space, p.setup, p.deltas)
-    ersCurrent = ersPlanFor(p, 'race', ctx)
+    ersCurrent = M.ersPlanFor(p, 'race', ctx)
     if ersCurrent then p.conditions.ersSpec = p.ersSpec end
   end
   local weights = {
     bal = p.weights.bal, stab = p.weights.stab, traffic = p.weights.traffic, rob = p.weights.rob * K.raceRobFactor,
   }
+  p.selectionWeights = weights
   local ev = StintSim.newEvaluator({ base = args.base, track = args.track, conditions = p.conditions, plan = plan,
     compound = p.currentSlot, weights = weights, tick = ctx.tick })
   local evCoarse = args.trackCoarse and StintSim.newEvaluator({ base = args.base, track = args.trackCoarse,
     conditions = p.conditions, plan = plan, compound = p.currentSlot, weights = weights, tick = ctx.tick }) or nil
   if ersCurrent then
     ev.simOpts.ersMask = ersCurrent.mask
+    p.selectionMask = ersCurrent.mask
     if evCoarse then evCoarse.simOpts.ersMask = ErsPlan.resample(ersCurrent.mask, args.track, args.trackCoarse) end
   end
   local function apply(x)
@@ -1402,7 +1257,7 @@ function M.runRace(p, ctx, state)
   if ersCurrent then
     apply(chosen)
     p.setup.compound = p.compound.slot
-    ers = M.ersReport(ersCurrent, ersPlanFor(p, 'race', ctx))
+    ers = M.ersReport(ersCurrent, M.ersPlanFor(p, 'race', ctx))
   end
   return {
     deltas = deltas, changes = changes, chosenJ = state.chosenJ, currentJ = Jc, proposedJ = Jp, fallback = fallback,

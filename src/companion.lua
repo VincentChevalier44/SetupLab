@@ -351,7 +351,7 @@ end
 -- ac.store manque. Renvoie vrai si écrit.
 function M.publish(c, host, text)
   local key = text:gsub(';stamp=[^;]*', '')
-  if key == c.published then return false end
+  if key == c.published or (host.canPublish and not host.canPublish()) then return false end
   -- fonction de CSP : une fonction C (cdata) ou un objet appelable compte aussi (audit L04) ; seule son absence compte
   local store = get(host.ac, 'store')
   if store == nil then return false end

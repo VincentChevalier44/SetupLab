@@ -286,7 +286,16 @@ tests['PL04 composé choisi selon la piste : sec slick, humide intermédiaire, b
   for _, e in ipairs(damp.compound.comparison) do names[#names + 1] = tostring(e.short) .. '=' .. Util.fmt(e.J, 2) end
   PY.note('PL04', 'humide : ' .. table.concat(names, ' ; '))
   T.eq(damp.compound.use, 'intermédiaire', 'humide : ' .. tostring(damp.compound.name) .. ' (' .. table.concat(names, ' ; ') .. ')')
-  local soaked = chooseOn({ bucket = 'pluie', wetness = 1, water = 1 })
+  -- WHK 5.17 a changé la profondeur et la part de creux. À 3 mm le choix dépend du modèle du mod.
+  local estimated = chooseOn({ bucket = 'pluie', wetness = 1, water = 1 })
+  local score = math.huge
+  local index
+  for _, e in ipairs(estimated.compound.comparison) do
+    if e.J and e.J < score then score, index = e.J, e.index end
+  end
+  T.ok(score < math.huge and index ~= nil)
+  T.eq(estimated.compound.index, index, 'eau globale, meilleur composé simulé')
+  local soaked = chooseOn({ bucket = 'pluie', wetness = 1, water = 1, waterMm = 5 })
   names = {}
   for _, e in ipairs(soaked.compound.comparison) do names[#names + 1] = tostring(e.short) .. '=' .. Util.fmt(e.J, 2) end
   PY.note('PL04', 'trempée : ' .. table.concat(names, ' ; '))
@@ -331,7 +340,7 @@ tests['PL05 règle des aides : sens par voiture, aide coupée, absente ou hors f
 end
 
 tests['PL06 calcul sous la pluie : aides relevées dans le fichier enregistré, ABS pris en compte, chargement vérifié'] = function()
-  local h, app = boot()
+  local h, app = boot(nil, nil, { applyAids = true })
   T.ok(waitFor(h, function() return app.discoveryState == 'done' end))
   h.car.tractionControlMode, h.car.absMode = 4, 4
   h.click = 'Relancer la découverte'

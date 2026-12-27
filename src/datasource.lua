@@ -7,6 +7,7 @@ local Util = require('src/util')
 local Config = require('src/config')
 local TrackModel = require('src/track_model')
 local SetupSpace = require('src/setup_space')
+local Identity = require('src/setup_identity')
 local K = Config.K
 
 local M = {}
@@ -597,16 +598,8 @@ function M.compareSetup(spinners, file, tick)
   for i, sp in ipairs(spinners) do
     if tick and i % 32 == 0 then tick() end
     named[sp.name] = true
-    local value = Util.parseNumber(Util.iniGet(file, sp.name, 'VALUE'))
-    -- boîte sous les noms de CSP (relecture du 15/11/2026) : GEAR_n = INTERNAL_GEAR_(n+1), FINAL_GEAR_RATIO = FINAL_RATIO
-    if value == nil and type(sp.name) == 'string' then
-      local g = tonumber(sp.name:match('^GEAR_(%d+)$'))
-      local alt = (g and ('INTERNAL_GEAR_' .. (g + 1))) or (sp.name == 'FINAL_GEAR_RATIO' and 'FINAL_RATIO') or nil
-      if alt then
-        value = Util.parseNumber(Util.iniGet(file, alt, 'VALUE'))
-        if value ~= nil then named[alt] = true end
-      end
-    end
+    local value, found = Identity.fileValue(file, sp.name)
+    if found then named[found] = true end
     if value == nil then
       r.missing[#r.missing + 1] = sp.name
       if sp.visible ~= false and sp.readOnly ~= true then r.missingEditable[#r.missingEditable + 1] = sp.name end
@@ -639,13 +632,7 @@ function M.spinnersFromSetupIni(host, setupIni, tick, ratios)
   for _, name in ipairs(setupIni.order) do
     if #out >= K.maxSetupSpinners then break end
     local sec = setupIni.sections[name]
-    local value = Util.parseNumber(Util.iniGet(file, name, 'VALUE'))
-    -- boîte sous les noms de CSP (relecture du 15/11/2026) : GEAR_n = INTERNAL_GEAR_(n+1), FINAL_GEAR_RATIO = FINAL_RATIO
-    if value == nil and type(name) == 'string' then
-      local g = tonumber(name:match('^GEAR_(%d+)$'))
-      local alt = (g and ('INTERNAL_GEAR_' .. (g + 1))) or (name == 'FINAL_GEAR_RATIO' and 'FINAL_RATIO') or nil
-      if alt then value = Util.parseNumber(Util.iniGet(file, alt, 'VALUE')) end
-    end
+    local value = Identity.fileValue(file, name)
     local lo, hi, step = Util.parseNumber(sec.MIN), Util.parseNumber(sec.MAX), Util.parseNumber(sec.STEP) or 1
     local clicksMode = Util.parseNumber(sec.SHOW_CLICKS) or 0
     local label = Util.truncate(tostring(sec.NAME or name), TM.label)
@@ -685,10 +672,20 @@ function M.readSpinners(host, tick, setupIni, ratios)
   local list, why = listOf(call(get(host.ac, 'getSetupSpinners')))
   local spinners = {}
   if list then
+    local function locale() return M.setupLocaleNames(host) end
     for i = 1, min(length(list), K.maxSetupSpinners) do
       if tick then tick() end
       local spinner = M.copySpinner(get(list, i))
       if spinner then spinners[#spinners + 1] = spinner end
+    end
+    -- noms remplacés une fois la liste entière connue : la numérotation des vitesses se décide sur l'ensemble
+    local fromOne = Identity.gearsFromOne(spinners)
+    for _, spinner in ipairs(spinners) do
+      local key = Identity.spinnerKey(spinner.name, fromOne, locale)
+      if key and key ~= spinner.name then
+        spinner.gearFromOne = fromOne and spinner.name:match('^INTERNAL_GEAR_%d+$') ~= nil or nil
+        spinner.sourceName, spinner.name = spinner.name, key
+      end
     end
   end
   if #spinners > 0 then return spinners end
@@ -730,6 +727,45 @@ function M.setupLocaleNames(host)
 end
 function M.resetLocaleNames() localeNames = nil end
 
+-- Une copie renvoyée par CSP peut être ancienne. Recouper les crans disponibles et les aides avant toute confirmation.
+function M.checkLive(host, d, values)
+  local ac = host.ac
+  local ok, car = call(get(ac, 'getCar'), 0)
+  if not ok or not car then return false, 'voiture indisponible', 'unknown' end
+  local raw = listOf(call(get(ac, 'getSetupSpinners')))
+  local setup = d and d.setup
+  local expected = setup and setup.spinnerSource ~= 'setup.ini' and setup.spinners
+  local seen = {}
+  local function locale() return M.setupLocaleNames(host) end
+  if raw then
+    if #raw > K.maxSetupSpinners then return false, 'liste de réglages incomplète', 'unknown' end
+    local fromOne = Identity.gearsFromOne(raw)
+    for _, sp in ipairs(raw) do
+      local key = Identity.spinnerKey(get(sp, 'name'), fromOne, locale)
+      local value = num(sp, 'value')
+      if not key or seen[key] or value == nil then return false, key or 'réglage illisible', 'unknown' end
+      seen[key] = true
+      if not values[key] or value ~= values[key] then
+        if Identity.aids[key] then return false, 'aide non confirmée (' .. key .. ')', 'aid' end
+        return false, key, values[key] and 'mismatch' or 'unknown'
+      end
+    end
+  end
+  for _, sp in ipairs(expected or {}) do
+    if not seen[sp.name] then return false, sp.name, 'unknown' end
+  end
+  if values.TYRES ~= nil and num(car, 'compoundIndex') ~= values.TYRES then return false, 'TYRES', 'mismatch' end
+  local physics = bool(car, 'physicsAvailable')
+  for section, field in pairs({ ABS = 'absMode', TRACTION_CONTROL = 'tractionControlMode' }) do
+    if values[section] ~= nil then
+      local level = physics ~= false and num(car, field) or nil
+      if level == nil and not seen[section] then return false, section, 'unknown' end
+      if level and values[section] ~= level then return false, 'aide non confirmée (' .. section .. ')', 'aid' end
+    end
+  end
+  return true
+end
+
 function M.readSetup(host, ctx, setupIni, ratios)
   local ac = host.ac
   local s = { spinners = {}, tabs = {}, text = nil, file = nil }
@@ -741,8 +777,8 @@ function M.readSetup(host, ctx, setupIni, ratios)
   end
 
   local okt, text = call(get(ac, 'stringifyCurrentSetup'), true, false)
-  if okt and type(text) == 'string' and #text > 0 then
-    s.text = Util.truncate(text, K.maxTextBytes)
+  if okt and type(text) == 'string' and #text > 0 and #text <= K.maxTextBytes then
+    s.text = text
     s.file = Util.parseIni(s.text, {
       maxBytes = K.maxTextBytes, maxSections = K.maxIniSections, maxKeys = K.maxIniKeys, maxValueChars = K.maxValueChars,
     }, ctx.tick)
@@ -759,7 +795,13 @@ function M.readSetup(host, ctx, setupIni, ratios)
     if s.file then
       s.rebuild = SetupSpace.rebuildCheck(s.spinners, s.file, locale, compound)
     else
-      local values, why = SetupSpace.sectionValues(s.spinners, locale, compound)
+      local values, why
+      local unproven = Identity.unprovenGear(s.spinners, setupIni)
+      if unproven then
+        why = 'réglage sans nom de section connu : ' .. unproven
+      else
+        values, why = SetupSpace.sectionValues(s.spinners, locale, compound)
+      end
       local built = values and SetupSpace.withSections(nil, values, callString(get(ac, 'getCarID'), 0)) or nil
       if built then
         s.text, s.textRebuilt, s.sectionValues = built, true, values
@@ -788,6 +830,14 @@ function M.readSetup(host, ctx, setupIni, ratios)
   end
   ctx.tick()
   s.comparison = M.compareSetup(s.spinners, s.file, ctx.tick)
+  s.hiddenTabs, s.blocked = {}, {}
+  for _, tab in ipairs(s.tabs) do
+    if tab.name and tab.visible == false then s.hiddenTabs[tab.name] = true end
+  end
+  if s.file and not s.textRebuilt then
+    for _, bad in ipairs(s.comparison.mismatched) do s.blocked[bad.name] = true end
+    for _, name in ipairs(s.comparison.missingEditable) do s.blocked[name] = true end
+  end
   return s
 end
 

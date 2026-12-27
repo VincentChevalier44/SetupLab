@@ -53,7 +53,7 @@ end
 
 -- Définition de l'ERS d'une voiture (car : sortie de Datasource.readCar). Renvoie nil sans ERS, sinon
 -- { usable, reason?, notes, kinetic, front?, profiles, frontProfiles, defaultProfile }.
-function M.read(car)
+function M.read(car, tick)
   local ini = car.ini['ers.ini']
   if ini == nil then
     if car.ini['kers.ini'] then
@@ -83,6 +83,7 @@ function M.read(car)
     local front, index = name:match('^ctrl_ers_(front_?)(%d+)%.ini$')
     if index == nil then index = name:match('^ctrl_ers_(%d+)%.ini$') end
     if index then
+      if tick then tick() end
       local list = front and spec.frontProfiles or spec.profiles
       if list[tonumber(index)] == nil then list[tonumber(index)] = readProfile(car, car.ini[name]) end
     end
@@ -246,7 +247,7 @@ local RPM = 60 / (2 * math.pi)
 -- (couple de l'essieu au régime des roues avant). Tableaux réutilisés dans eff ; capacité de la batterie
 -- (H22, kJ) : somme, par système, de la puissance maximale atteinte sous la vitesse de pointe ×
 -- DISCHARGE_TIME. Renvoie eff.
-function M.tables(spec, eff)
+function M.tables(spec, eff, tick)
   local count, dv = eff.speedCount, eff.dv
   local gearForce = eff.ersGearForce or {}
   eff.ersGearForce = gearForce
@@ -256,6 +257,7 @@ function M.tables(spec, eff)
   local vMax = eff.topSpeed or (count - 1) * dv
   local pK, pF = 0, 0
   for g = 1, eff.gearCount do
+    if tick then tick() end
     local tab = gearForce[g] or {}
     gearForce[g] = tab
     local total = eff.gears[g] * eff.final

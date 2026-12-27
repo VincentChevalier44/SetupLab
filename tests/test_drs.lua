@@ -64,13 +64,20 @@ tests['G01 drs.ini : aile mobile et EFFECT ; clés au sens non établi refusées
   local drs = w.base.drs
   T.ok(drs and drs.usable, tostring(drs and drs.reason))
   T.eq(drs.wing, 4)
-  T.near(drs.effect, 0.5, 1e-12)
+  if drs.scripted then
+    T.eq(drs.rawEffect, -4)
+    T.near(drs.effect, 1, 1e-12)
+  else
+    T.near(drs.effect, 0.5, 1e-12)
+  end
   -- drs.ini vide (GT3) : pas de DRS
   T.eq(world('lamborghini_huracan_gt3_evo2', 'monza').base.drs, nil)
   local function read(text)
     return CarModel.readDrs({ ini = { ['drs.ini'] = Util.parseIni(text) } }, w.base.wings)
   end
   T.contains(read('[WING_4]\nEFFECT=0.0\n').reason, 'EFFECT = 0')
+  T.contains(read('[WING_4]\nEFFECT=-4\n').reason, 'hors de', 'aucune conversion sans preuve')
+  T.near(read('[WING_4]\nEFFECT=0.5\n').effect, 0.5, 1e-12)
   T.contains(read('[WING_4]\nEFFECT=1.5\n').reason, 'hors de')
   T.contains(read('[WING_4]\nEFFECT=abc\n').reason, 'illisible')
   T.contains(read('[WING_9]\nEFFECT=0.5\n').reason, 'absente')
@@ -91,7 +98,7 @@ tests['G02 tables volet ouvert : traînée réduite selon H8, vitesse de pointe 
   local s = CarModel.defaultSetup(w.base)
   local closed = assert(CarModel.configure(w.base, s, CONDITIONS))
   T.no(closed.drsOn, 'tables volet ouvert seulement sur demande')
-  local open = assert(CarModel.configure(w.base, s, { airTemp = 24, roadGrip = 0.98, drs = true }))
+  local open = assert(CarModel.configure(withDrs(w.base, { effect = 0.5 }), s, { airTemp = 24, roadGrip = 0.98, drs = true }))
   T.ok(open.drsOn)
   for i = 2, open.speedCount do
     T.ok(open.dragOpen[i] < open.drag[i], 'traînée volet ouvert à ' .. (i - 1) * open.dv .. ' m/s')

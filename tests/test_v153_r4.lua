@@ -116,6 +116,8 @@ tests['LR04 aides seules refusées : rechargement à la validation'] = function(
   end
   local loads = #h.loadCalls
   app.handleIntents({ refineJudge = { version = e.version, verdict = 'valider' } })
+  T.ok(waitFor(h, function() return e.status == 'validée' or e.selectionError end, 1500), tostring(app.ui.message))
+  T.no(e.selectionError, tostring(e.selectionError))
   T.eq(e.status, 'validée', tostring(app.ui.message))
   T.ok(settled(h, app))
   PY.note('R4A après validation', 'chargements=' .. (#h.loadCalls - loads) .. ' ABS voiture=' .. tostring(h.car.absMode)
@@ -216,6 +218,8 @@ tests['LR07 Figer une version validée partielle'] = function()
   end
   app.handleIntents({ effect = { version = e.version, key = first.key, keep = false } })
   app.handleIntents({ refineJudge = { version = e.version, verdict = 'valider' } })
+  T.ok(waitFor(h, function() return e.status == 'validée' or e.selectionError end, 1500), tostring(app.ui.message))
+  T.no(e.selectionError, tostring(e.selectionError))
   T.eq(e.status, 'validée')
   T.ok(settled(h, app))
   local file1 = e.file
@@ -257,6 +261,8 @@ tests['LR08 aides refusées : reproposées au calcul suivant'] = function()
     end
   end
   app.handleIntents({ refineJudge = { version = e.version, verdict = 'valider' } })
+  T.ok(waitFor(h, function() return e.status == 'validée' or e.selectionError end, 1500), tostring(app.ui.message))
+  T.no(e.selectionError, tostring(e.selectionError))
   T.ok(settled(h, app))
   app.handleIntents({ rediscover = true })
   T.ok(waitFor(h, function() return app.discoveryState == 'done' end))

@@ -87,7 +87,16 @@ local function withNetwork(h)
   h.written[APPDIR .. '/manifest.ini'] = '[ABOUT]\nVERSION=' .. Config.version .. '\n'
   h.written[APPDIR .. '/src/util.lua'] = '-- ancienne util'
   h.written[APPDIR .. '/src/vieux.lua'] = '-- module retiré'
-  h.written[APPDIR .. '/files.txt'] = 'SetupLab.lua\nmanifest.ini\nsrc/util.lua\nsrc/vieux.lua\nfiles.txt\n'
+  h.written[APPDIR .. '/files.txt'] = 'SetupLab.lua\nmanifest.ini\nsrc/util.lua\nsrc/vieux.lua\nfiles.txt\nfiles.sha256\n'
+  local index = {}
+  for name in h.written[APPDIR .. '/files.txt']:gmatch('[^\r\n]+') do
+    if name ~= 'files.sha256' then
+      local text = assert(h.written[APPDIR .. '/' .. name])
+      h.sha[text] = string.rep(string.format('%x', #index + 1), 64)
+      index[#index + 1] = h.sha[text] .. '  ' .. name .. '\n'
+    end
+  end
+  h.written[APPDIR .. '/files.sha256'] = table.concat(index)
   return h
 end
 
@@ -355,6 +364,243 @@ tests['UP09 dépôt renommé SetupLab : adresses natives ; « download= » d\'ab
   T.eq(Updater.parseInfo(info('url=' .. legacy .. zip .. '\ndownload=' .. legacy .. zip .. '\n')), nil, 'download= à l\'ancien nom')
   T.eq(Updater.parseInfo(info('download=https://example.com/' .. zip .. '\n')), nil, 'download= ailleurs')
   T.eq(Updater.parseInfo(info('url=https://github.com/autre/SetupLab/releases/download/' .. zip .. '\n')), nil, 'autre dépôt')
+end
+
+local function request(h, app, body, sha)
+  available(h, app, body, sha)
+  app.handleIntents({ updateApply = true })
+  local reply = function() h.webCalls[2].callback(nil, { status = 200, body = body, headers = {} }) end
+  reply()
+  return reply
+end
+
+local function withExtra(h, rel, content)
+  local body, sha = newZip(h)
+  local zip = h.zips[body]
+  zip[5][2] = zip[5][2] .. rel .. '\n'
+  zip[#zip + 1] = { 'SetupLab/' .. rel, content }
+  return body, sha
+end
+
+tests['UP10 P2-12 copie tronquée annoncée réussie, sauvegarde et restauration relues'] = function()
+  for _, phase in ipairs({ 'avant', 'écriture', 'retour' }) do
+    local h, app = boot()
+    local copy = h.io.copyFile
+    local util = APPDIR .. '/src/util.lua'
+    h.io.copyFile = function(from, to, new)
+      local ok = copy(from, to, new)
+      local partial = phase == 'avant' and to:find('/avant/', 1, true) or phase ~= 'avant' and to == util
+        and (phase == 'retour' or not from:find('/avant/', 1, true))
+      if ok and partial then h.written[to] = h.written[to]:sub(1, 4) end
+      return ok
+    end
+    request(h, app, newZip(h))
+    T.eq(app.updater.state, 'failed', phase)
+    T.eq(h.restarts, 0)
+    T.eq(h.written[APPDIR .. '/SetupLab.lua'], '-- ancienne')
+    T.ok(h.written[APPDIR .. '/src/vieux.lua'])
+    T.eq(h.paused[#h.paused], false)
+    if phase == 'retour' then
+      T.ok(app.updater.mixed and app.updater.wrote, 'remise en état incomplète déclarée')
+      app.handleIntents({ updateApply = true })
+      T.eq(#h.webCalls, 2, 'pas de deuxième copie sur une installation mélangée')
+    else
+      T.no(app.updater.mixed or app.updater.wrote)
+      T.eq(h.written[util], '-- ancienne util')
+      T.contains(app.updater.why, phase == 'avant' and 'sauvegarde' or 'fichiers d\'avant remis')
+    end
+  end
+end
+
+tests['UP11 P2-12 ne jamais retirer un ancien fichier sans preuve ou sans Corbeille'] = function()
+  for _, variant in ipairs({ 'local', 'sans index', 'CSP 0.2', 'version inconnue' }) do
+    local h, app = boot()
+    local old = APPDIR .. '/src/vieux.lua'
+    if variant == 'local' then h.written[old] = '-- réglages locaux'
+    elseif variant == 'sans index' then
+      h.written[APPDIR .. '/files.txt'] = h.written[APPDIR .. '/files.txt']:gsub('files%.sha256\n', '')
+      h.written[APPDIR .. '/files.sha256'] = nil
+    else
+      h.ac.getPatchVersion = function() if variant == 'CSP 0.2' then return '0.2.11' end end
+    end
+    local before = h.written[old]
+    local reply = request(h, app, newZip(h))
+    T.eq(app.updater.state, 'done', variant .. ' ' .. tostring(app.updater.why))
+    T.eq(h.written[old], before)
+    T.eq(#h.recycled, 0)
+    T.eq(#app.updater.staleFailed, 1)
+    reply()
+    T.eq(h.restarts, 1, 'notification en double ignorée')
+    T.eq(app.updater.state, 'done')
+  end
+end
+
+tests['UP12 P2-12 la relecture finale protège aussi les changements extérieurs'] = function()
+  local h, app = boot()
+  local copy, util = h.io.copyFile, APPDIR .. '/src/util.lua'
+  h.io.copyFile = function(from, to, new)
+    local ok = copy(from, to, new)
+    if to == APPDIR .. '/SetupLab.lua' then h.written[util] = '-- modifié entre deux copies' end
+    return ok
+  end
+  request(h, app, newZip(h))
+  T.eq(app.updater.state, 'failed')
+  T.contains(app.updater.why, 'relecture')
+  T.ok(app.updater.mixed)
+  T.eq(h.written[util], '-- modifié entre deux copies')
+  T.eq(h.written[APPDIR .. '/SetupLab.lua'], '-- ancienne')
+  T.eq(h.restarts, 0)
+end
+
+tests['UP13 P2-12 fichier créé entre les contrôles, même préfixe et refus de copie'] = function()
+  for _, variant in ipairs({ 'concurrent', 'nouveau', 'ancien CSP' }) do
+    local h, app = boot()
+    local copy, path = h.io.copyFile, APPDIR .. '/src/a.lua'
+    h.copyFails[APPDIR .. '/SetupLab.lua'] = true
+    if variant == 'concurrent' then
+      h.io.copyFile = function(from, to, new)
+        if to == path then h.written[path] = '--'; return false end
+        return copy(from, to, new)
+      end
+    elseif variant == 'ancien CSP' then
+      h.ac.getPatchVersion = function() return '0.2.11' end
+    end
+    request(h, app, withExtra(h, 'src/a.lua', '-- nouveau'))
+    T.eq(app.updater.state, 'failed')
+    T.eq(h.restarts, 0)
+    if variant == 'nouveau' then
+      T.no(app.updater.mixed)
+      T.eq(h.written[path], nil)
+      T.eq(h.recycled[1], path)
+    else
+      T.ok(app.updater.mixed, 'fichier conservé et récupération signalée')
+      T.eq(#h.recycled, 0)
+      T.eq(h.written[path], variant == 'concurrent' and '--' or '-- nouveau')
+    end
+  end
+end
+
+tests['UP14 P2-12 index ancien incomplet ou modifié et sources locales protégées'] = function()
+  for _, variant in ipairs({ 'absent', 'tronqué', 'liste ajoutée', 'local', 'nouveau' }) do
+    local h, app = boot()
+    local index = APPDIR .. '/files.sha256'
+    local util = APPDIR .. '/src/util.lua'
+    if variant == 'absent' then h.written[index] = nil
+    elseif variant == 'tronqué' then h.written[index] = h.written[index]:sub(1, -8)
+    elseif variant == 'liste ajoutée' then h.written[APPDIR .. '/files.txt'] = h.written[APPDIR .. '/files.txt'] .. 'README.md\n'
+    elseif variant == 'local' then h.written[util] = '-- adaptation personnelle'
+    else h.written[APPDIR .. '/src/a.lua'] = '-- mon script' end
+    local before = h.written[util]
+    request(h, app, withExtra(h, 'src/a.lua', '-- nouveau'))
+    T.eq(app.updater.state, 'failed', variant)
+    T.eq(h.written[util], before)
+    T.eq(h.written[APPDIR .. '/SetupLab.lua'], '-- ancienne')
+    T.eq(#h.recycled, 0)
+    T.no(app.updater.wrote)
+  end
+end
+
+tests['UP15 P2-12 contrôle exhaustif du nouvel index et de son contenu avant remplacement'] = function()
+  for _, variant in ipairs({ 'valide', 'faux', 'incomplet', 'doublon' }) do
+    local h, app = boot()
+    local body, sha = withExtra(h, 'files.sha256', '')
+    local zip, index = h.zips[body], {}
+    for i = 2, #zip - 1 do
+      local rel, text = zip[i][1]:sub(#Updater.ROOT + 1), zip[i][2]
+      h.sha[text] = string.rep(string.format('%x', i + 6), 64)
+      index[#index + 1] = h.sha[text] .. '  ' .. rel .. '\n'
+    end
+    if variant == 'faux' then index[2] = index[2]:gsub('^.', 'f')
+    elseif variant == 'incomplet' then table.remove(index, 1)
+    elseif variant == 'doublon' then index[#index + 1] = index[1] end
+    zip[#zip][2] = table.concat(index)
+    request(h, app, body, sha)
+    if variant == 'valide' then
+      T.eq(app.updater.state, 'done', tostring(app.updater.why))
+      T.eq(h.written[APPDIR .. '/files.sha256'], table.concat(index))
+    else
+      T.eq(app.updater.state, 'failed')
+      T.eq(#h.copies, 0)
+      T.eq(h.restarts, 0)
+    end
+  end
+end
+
+tests['UP16 P2-12 chemins Windows, collisions de casse et fichier contre répertoire'] = function()
+  for _, name in ipairs({ 'SETUPLAB.lua', 'SetupLab.lua', 'src', 'src/a', 'src/CON.lua', 'src/nul', 'src/aux.txt',
+    'src//x.lua', 'src/./x', './x.lua', 'FILES.SHA256', 'docs/wp.', 'src/cOm1.lua', 'src/A/t.LUA', 'src/a/t.lua/', 'src/a/t.lua/x' }) do
+    local entries = { 'SetupLab/SetupLab.lua', 'SetupLab/manifest.ini', 'SetupLab/files.txt', 'SetupLab/src/a/t.lua' }
+    entries[#entries + 1] = Updater.ROOT .. name
+    T.no(Updater.checkZip(entries, NEXT, 'VERSION=' .. NEXT), name)
+  end
+end
+
+tests['UP17 P2-11 téléchargement tardif en replay inconnu ou application arrêtée'] = function()
+  for _, mode in ipairs({ 'replay', 'arrêt' }) do
+    local h, app = boot()
+    local body, sha = newZip(h)
+    available(h, app, body, sha)
+    app.handleIntents({ updateApply = true })
+    if mode == 'replay' then h.sim.isReplayActive, h.sim.isReplayOnlyMode = nil, nil else app.released = true end
+    h.webCalls[2].callback(nil, { status = 200, body = body, headers = {} })
+    T.eq(app.updater.state, 'failed', mode)
+    T.eq(#h.copies, 0)
+    T.eq(h.restarts, 0)
+  end
+end
+
+tests['UP18 P2-12 refus immédiat de la requête ou de l’extraction sans rappel'] = function()
+  local refuse = function() return false end
+  local h, app = boot()
+  h.web.get = refuse
+  frames(h, Config.K.updateCheckFrame + 2)
+  T.eq(app.updater.state, 'unreachable')
+  for _, mode in ipairs({ 'téléchargement', 'extraction' }) do
+    h, app = boot()
+    local body, sha = newZip(h)
+    available(h, app, body, sha)
+    if mode == 'téléchargement' then h.web.get = refuse else h.io.extractFromZipAsync = refuse end
+    app.handleIntents({ updateApply = true })
+    if h.webCalls[2] then h.webCalls[2].callback(nil, { status = 200, body = body }) end
+    T.eq(app.updater.state, 'failed', mode)
+    T.no(app.updater.wrote)
+    T.eq(#h.copies, 0)
+    T.eq(h.restarts, 0)
+  end
+end
+
+tests['UP19 P2-12 surveillance non suspendue ou dossier de sauvegarde non confirmé'] = function()
+  for _, mode in ipairs({ 'surveillance', 'dossier' }) do
+    local h, app = boot()
+    local body, sha = newZip(h)
+    if mode == 'surveillance' then
+      h.ac.pauseFilesWatching = function(pause) if pause then error('refus') end end
+    else
+      local real = h.io.dirExists
+      h.io.dirExists = function(path)
+        if path:find('/avant', 1, true) then error('dossier inaccessible') end
+        return real(path)
+      end
+    end
+    request(h, app, body, sha)
+    T.eq(app.updater.state, 'failed', mode)
+    T.no(app.updater.wrote)
+    T.eq(h.written[APPDIR .. '/SetupLab.lua'], '-- ancienne')
+    T.eq(h.restarts, 0)
+    T.eq(#h.copies, 0)
+  end
+end
+
+tests['UP20 P2-12 paquet installé mais redémarrage refusé, action manuelle signalée'] = function()
+  local h, app = boot()
+  local body, sha = newZip(h)
+  h.ac.restartApp = function() return false end
+  request(h, app, body, sha)
+  T.eq(app.updater.state, 'done')
+  T.eq(h.written[APPDIR .. '/SetupLab.lua'], '-- nouvelle')
+  T.ok(app.updater.restartHint)
+  T.contains(app.ui.message, 'Redémarrez')
+  T.eq(h.paused[#h.paused], false)
 end
 
 return tests

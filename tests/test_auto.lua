@@ -484,8 +484,9 @@ tests['AU06 validée, essayée, écartée : la référence d\'avant revient, rem
   -- d'avant ») : v2 étant dans la voiture, ce qui y était avant elle revient aussitôt (v1 et le pincement changé à la
   -- main, par la copie de sauvegarde faite avant son chargement) ; le fichier de v2 part à la Corbeille, voiture arrêtée
   -- (réponse de Vincent du 22/10/2026), et plus rien ne le désigne
-  local writes = h.writeCalls
+  local writes, live = h.writeCalls, app.currentSetupText()
   local v2file = v2.file
+  T.eq(h.written[folderOf(h) .. '/' .. v2file], live, 'v2 inchangée avant le refus')
   h.click = 'Recommencer (ne pas garder v2)'
   frames(h, 1)
   T.eq(v2.status, 'écartée', tostring(app.ui.message))
@@ -503,7 +504,11 @@ tests['AU06 validée, essayée, écartée : la référence d\'avant revient, rem
   T.eq(app.written[v2file], nil, 'plus rien ne le désigne')
   T.eq(v2.file, nil)
   T.ok(h.written[folderOf(h) .. '/' .. v1.file], 'la référence reste')
-  T.eq(h.writeCalls, writes, 'aucune copie : la voiture avait v2, mise par SetupLab, sans retouche')
+  -- P0-01 : un fichier destiné à la Corbeille ne garantit plus le retour à l'état remplacé.
+  T.eq(h.writeCalls, writes + 1, 'une seule sauvegarde du setup remplacé')
+  local copy = assert(app.backups[#app.backups])
+  T.no(copy.name == v2file)
+  T.eq(h.written[copy.path], live, 'copie complète du setup remplacé toujours disponible après le rangement')
   T.eq(app.perf.errors, 0)
 end
 
@@ -943,6 +948,11 @@ end
 -- (overlay et une annonce à l'écran), au lieu de rester muet.
 tests['AU14 un tour minimum : tour compté et calcul dits tout de suite ; setup déjà au mieux : dit'] = function()
   local h, app = ready('whk_dtm_2026', 1)
+  -- Aucune variation d'autonomie ne doit masquer la branche sans gain mécanique.
+  for _, sp in ipairs(h.spinners) do if sp.name == 'FUEL' then sp.readOnly = true end end
+  app.handleIntents({ rediscover = true })
+  T.ok(waitFor(h, function() return app.discoveryState == 'done' end))
+  T.no(app.discovery.space.byKey.fuel, 'carburant fixe')
   app.settings.refineMinLaps, app.settings.refineInstantFirst = 1, false
   local K = Config.K
   local minGain = K.refineMinGain

@@ -9,7 +9,7 @@ local Datasource = require('src/datasource')
 local Ui = require('src/ui')
 local Exporter = require('src/exporter')
 local TrackModel = require('src/track_model')
-local Explain = require('src/explain')
+local Baseline = require('src/baseline')
 local CarModel = require('src/car_model')
 local SetupSpace = require('src/setup_space')
 local Sim = require('src/laptime_sim')
@@ -19,7 +19,7 @@ local Store = require('src/store')
 local Calibration = require('src/calibration')
 local L = require('src/i18n')
 local Updater = require('src/updater')
-
+local Identity = require('src/setup_identity')
 local K = Config.K
 
 -- Rechargement du script : l'instance précédente est libérée avant tout (§16.7).
@@ -37,7 +37,7 @@ local okDate, osDate = pcall(function() return os.date end)
 local okWeb, webLib = pcall(function() return web end)
 
 local host = {
-  ac = ac, physics = physics, io = io, ui = ui,
+  ac = ac, physics = physics, io = io, ui = ui, requireSession = true,
   vec2 = vec2, vec3 = vec3, rgbm = rgbm,
   ffi = okFfi and ffi or nil,
   preciseClock = okClock and preciseClock or nil,
@@ -59,6 +59,10 @@ do
 end
 
 local app = {
+  Files = require('src/setup_files'), Loader = require('src/setup_loader'),
+  Memory = require('src/track_memory'),
+  Conditions = require('src/conditions'),
+  Refine = require('src/refinement'), Selection = require('src/selection'),
   settings = Config.defaults(),
   log = Util.logNew(K.logCapacity, K.logMinInterval, K.logMaxChars),
   scheduler = Util.schedulerNew(K.unitDecay),
@@ -127,6 +131,7 @@ local frameCost = 0
 
 -- Persistance (§13) : réglages de l'app relus et validés au chargement (aucune confiance dans le stockage).
 app.store = Store.open(host)
+app.storeNotice = Store.notice
 do
   local stored = Store.get(app.store, 'settings')
   if stored then
@@ -246,26 +251,20 @@ local function loadPlace()
   return raceGrid() and 'sur la grille' or 'au stand'
 end
 
--- Tours de la course de la séance en cours : ceux de la séance ; course au temps : estimés d'après sa durée et le temps
--- au tour simulé du setup en place (tour supplémentaire compris) ; nil hors course ou sans donnée.
-local function sessionRaceLaps(d)
-  local s = d and d.session and d.session.session
-  if not (s and s.type == K.sessionTypeRace) then return nil end
-  if Util.isFinite(s.laps) and s.laps >= 1 and s.isTimedRace ~= true then return math.min(math.floor(s.laps), K.raceMaxLaps) end
+-- Estimation de la distance pour la séance courante ou pour la course prévue du week-end.
+local function sessionRaceLaps(d, planned)
+  local s = planned or (d and d.session and d.session.session)
+  if not d or not s or s.type ~= K.sessionTypeRace then return nil end
   local lap = d.simCurrent and d.simCurrent.time
   -- vos tours avec ce setup (audit du 14/11/2026) : le tour simulé non calibré est souvent plus lent que vous, donc trop
   -- peu de tours et trop peu de carburant ; le plus rapide des deux est pris
   local f = app.recorder and d.family and app.recorder.laps.family[Recorder.bestKey(d.family, app.wet and app.wet.state or 'sec')]
-  -- (relecture du 15/11/2026 : best nil en course, tous les tours en trafic ; acBest lu quand même)
-  for _, t in pairs({ best = f and f.best, ac = f and f.acBest }) do
-    if Util.isFinite(t) and t > 0 and (not Util.isFinite(lap) or t < lap) then lap = t end
-  end
-  if Util.isFinite(s.durationMinutes) and s.durationMinutes > 0 and Util.isFinite(lap) and lap > 0 then
-    -- + 1 comme M.raceLaps (relecture du 15/11/2026 : un tour de moins que la même course réglée en durée)
-    local n = math.ceil(s.durationMinutes * 60 / lap) + 1 + (s.hasAdditionalLap and 1 or 0)
-    return math.max(1, math.min(n, K.raceMaxLaps))
-  end
-  return nil
+  -- Le chrono officiel peut aussi inclure un tour neutralisé ou une transition.
+  local measured = app.Memory.best(f)
+  if Util.isFinite(measured) and measured > 0 and (not Util.isFinite(lap) or measured < lap) then lap = measured end
+  local best = f and f.best
+  if Util.isFinite(best) and best > 0 and (not Util.isFinite(lap) or best < lap) then lap = best end
+  return (Optimizer.sessionLaps(s, lap))
 end
 app.sessionRaceLaps = sessionRaceLaps
 
@@ -332,6 +331,7 @@ end
 -- réglages (en-tête [ABOUT], fichier .sp à côté) reste la même référence
 local MEM_FIELDS = { 'file', 'hash', 'version', 'gain', 'time', 'locked', 'best', 'mean', 'laps', 'vhash', 'noname' }
 local function memoryPut(m)
+  if m.group ~= 'course' then app.qualiScan = nil end
   app.memory[m.group .. '|' .. m.bucket] = m
   local key = storeKey('mem', app.discovery, m.group, m.bucket)
   if key == nil then return false end
@@ -351,7 +351,8 @@ local function validatedEntries(d)
   local prefix = base .. ':'
   for key, entry in pairs(app.store.entries or {}) do
     if key:sub(1, #prefix) == prefix and type(entry.file) == 'string' and entry.hash then
-      list[#list + 1] = { key = key, file = entry.file, hash = entry.hash, version = entry.version, stamp = entry.stamp or 0 }
+      list[#list + 1] = { key = key, file = entry.file, hash = entry.hash, wet = entry.wet,
+        version = entry.version, stamp = entry.stamp or 0 }
     end
   end
   table.sort(list, function(x, y)
@@ -361,10 +362,11 @@ local function validatedEntries(d)
   return list
 end
 
-local function validatedPut(file, hash, version)
+local function validatedPut(file, hash, version, bucket)
   local key = storeKey('ver', app.discovery, 'qualif', hash)
   if key == nil then return false end
-  Store.put(app.store, key, { file = file, hash = hash, version = version }, stamp())
+  Store.put(app.store, key, { file = file, hash = hash, version = version, wet = bucket == 'pluie' }, stamp())
+  app.qualiScan = nil
   local list = validatedEntries()
   for i = #list, K.validatedMax + 1, -1 do Store.remove(app.store, list[i].key) end
   return true
@@ -387,18 +389,7 @@ end
 -- Les crans viennent toujours de Datasource.copySpinner (mêmes règles d'assainissement à la
 -- découverte et en roulant) ; le carburant n'en fait pas partie (mesuré à part, il change entre deux
 -- relais sans changer le setup).
-local function signatureOf(spinners, overrides, compoundIndex, ignored)
-  ignored = ignored or K.signatureIgnored
-  local parts = { 'TYRES=' .. tostring(compoundIndex) }
-  for _, sp in ipairs(spinners) do
-    if not ignored[sp.name] then
-      local value = sp.value
-      if overrides and overrides[sp.name] ~= nil then value = overrides[sp.name] end
-      parts[#parts + 1] = sp.name .. '=' .. tostring(value)
-    end
-  end
-  return tostring(Util.hashString(table.concat(parts, ';')))
-end
+local signatureOf = Identity.signature
 
 -- Signature et famille d'un setup lu dans un fichier (crans du fichier) : composé du fichier (TYRES), sinon celui de la
 -- découverte d.
@@ -416,14 +407,15 @@ local function liveCompound()
   return nil
 end
 
--- Signature du setup du jeu, lue au passage de la ligne seulement, et sa famille (sans les réglages changés
--- en roulant, K.familyIgnored : vos temps par setup) ; nil si les crans sont illisibles.
-local function liveSignature()
+-- Au passage de la ligne, retourner les deux signatures. Pour l'affichage périodique, la famille suffit.
+local function liveSignature(familyOnly)
   local d = app.discovery or app.lastDiscovery
   local spinners = Datasource.readSpinners(host, nil, d and d.car and d.car.ini['setup.ini'], d and d.car and d.car.ratios)
   if spinners == nil or #spinners == 0 then return nil end
   local compound = liveCompound()
-  return signatureOf(spinners, nil, compound), signatureOf(spinners, nil, compound, K.familyIgnored)
+  local family = signatureOf(spinners, nil, compound, K.familyIgnored)
+  if familyOnly then return nil, family end
+  return signatureOf(spinners, nil, compound), family
 end
 
 -- Setups connus de la calibration : bornés (K.recorderMaxKnownSetups) ; le setup de la découverte et
@@ -455,131 +447,8 @@ local function rememberSetup(signature, entry)
   end
 end
 
--- Setup physique (une seule définition pour la simulation, l'optimisation et la calibration) : crans
--- de la découverte plus écarts deltas, composé monté (ou slot, position dans d.carBase.compounds).
-local function physicalSetup(d, deltas, slot)
-  local setup = SetupSpace.apply(d.space, CarModel.defaultSetup(d.carBase), deltas or {})
-  setup.compound = slot or d.compoundSlot or setup.compound
-  return setup
-end
+local physicalSetup = Baseline.physicalSetup
 app.physicalSetup = physicalSetup
-
--- Conditions de calcul (§11) : températures et grip de la session, grip de la chaussée.
-local function conditionsOf(d)
-  local v = d.session and d.session.values or {}
-  local assists = d.session and d.session.assists or {}
-  -- taux de consommation et d'usure de la session (1 = normal) : état de simulation, sinon assistances
-  local function rate(simValue, assistValue)
-    if Util.isFinite(simValue) and simValue >= 0 then return simValue end
-    if Util.isFinite(assistValue) and assistValue >= 0 then return assistValue end
-    return nil
-  end
-  -- échelle des taux non confirmée en jeu (le SDK annonce 0…1) : le taux de consommation ne réduit
-  -- jamais la consommation du modèle (§0.6, prudence : jamais de panne sèche)
-  local fuelRate = rate(v.fuelConsumptionRate, assists.fuelRate)
-  -- grip de la piste (relecture du 29/10/2026) : 0 donnait un tour de 6 h sans avertissement, 98 un tour trop rapide
-  local grip, gripIgnored = TrackModel.normalizeGrip(v.roadGrip)
-  return { airTemp = v.ambientTemperature, roadTemp = v.roadTemperature, roadGrip = grip, roadGripIgnored = gripIgnored,
-    surfaceGrip = d.trackModel and d.trackModel.surfaceGrip or 1,
-    fuelRate = fuelRate and math.max(1, fuelRate) or nil, wearRate = rate(v.tyreConsumptionRate, assists.tyresWear),
-    -- ABS du moment (1.5.11) : le temps du setup actuel affiché est simulé comme le calcul le simule
-    absActive = app.absActiveOf and app.absActiveOf(d) or nil }
-end
-
--- Profil du circuit sur le tour simulé avec le setup actuel : virages par vitesse d'apex (lents, moyens, rapides),
--- chicanes, lignes droites, part du tour à pleine charge, au freinage, en virage rapide ou lent.
-local function trackProfile(t, buf, tick)
-  if not (t and t.segments and buf and buf.v) then return nil end
-  tick()
-  TrackModel.annotate(t, buf)
-  tick()
-  local p = { lent = 0, moyen = 0, rapide = 0, chicanes = 0, corners = 0, straights = 0, longest = 0 }
-  for _, seg in ipairs(t.segments) do
-    if seg.kind == 'corner' then
-      p.corners = p.corners + 1
-      p[seg.class or 'moyen'] = (p[seg.class or 'moyen'] or 0) + 1
-      if seg.chicane then p.chicanes = p.chicanes + 1 end
-    else
-      p.straights = p.straights + 1
-      if seg.length > p.longest then p.longest = seg.length end
-    end
-  end
-  tick()
-  local ok, stats = pcall(Explain.trackStats, t, buf)
-  if ok then p.stats = stats end
-  tick()
-  p.length = t.length
-  return p
-end
-
--- Tour simulé avec le setup actuel (§8.2, profil de vitesse du J3) ; mesure le temps de calcul d'une
--- évaluation, hors rendus de main, pour estimer la durée d'un calcul avant son lancement (A13).
-local function simulateCurrent(d, ctx)
-  local cpu, mark = 0, ctx.now()
-  local function tick(weight)
-    local now = ctx.now()
-    if now and mark then cpu = cpu + (now - mark) end
-    ctx.tick(weight)
-    mark = ctx.now()
-  end
-  local setup = physicalSetup(d, nil)
-  local eff, why = CarModel.configure(d.carBase, setup, d.conditions, tick)
-  if eff == nil then return { reason = why } end
-  local result, buf = Sim.run(d.trackModel, eff, nil, { tick = tick })
-  local now = ctx.now()
-  if now and mark then cpu = cpu + (now - mark) end
-  local evalMs = ctx.now() and cpu * 1000 or nil
-  d.trackProfile = trackProfile(d.trackModel, buf, tick)
-  mark = ctx.now()
-  -- coût avec le DRS (qualification : volet ouvert dans toutes les zones), pour le budget tenu en temps
-  -- et la durée estimée (relecture J6b, m8 : sans lui, sous-estimée de moitié)
-  local evalMsDrs = nil
-  if d.drs and d.drs.enabled and evalMs then
-    local conditions = {}
-    for key, value in pairs(d.conditions) do conditions[key] = value end
-    conditions.drs = true
-    cpu, mark = 0, ctx.now()
-    local effDrs = CarModel.configure(d.carBase, setup, conditions, tick)
-    if effDrs then Sim.run(d.trackModel, effDrs, nil, { tick = tick }) end
-    now = ctx.now()
-    if now and mark then cpu = cpu + (now - mark) end
-    evalMsDrs = effDrs and cpu * 1000 or nil
-  end
-  return {
-    time = result.time, vMax = result.vMax, vMin = result.vMin, balance = result.balanceMean, fuel = result.fuel,
-    profile = Optimizer.profile(d.trackModel, buf), evalMs = evalMs, evalMsDrs = evalMsDrs,
-  }
-end
-
--- DRS simulé (§8.9) : aile et EFFECT lisibles (drs.ini), annoncé par AC (drsPresent), zones sur le
--- circuit. Sinon, la raison.
-local function drsStatus(d)
-  local drs = d.carBase and d.carBase.drs
-  if drs == nil then return { enabled = false, reason = 'pas de DRS (drs.ini sans section WING_n)' } end
-  local out = { enabled = false, wing = drs.wing, effect = drs.effect, limitG = drs.limitG, notes = drs.notes }
-  local zones = d.trackModel and #d.trackModel.drsZones or 0
-  if not drs.usable then
-    out.reason = drs.reason
-  elseif d.carState.ok and d.carState.flags.drsPresent == false then
-    out.reason = 'AC n\'annonce pas de DRS pour cette voiture (drsPresent)'
-  elseif zones == 0 then
-    out.reason = 'aucune zone DRS sur ce circuit'
-  else
-    out.enabled, out.zones = true, zones
-  end
-  return out
-end
-
--- ERS simulé (§8.9) : ers.ini lisible et modélisé, ERS annoncé par AC (kersPresent) ; sinon la raison.
-local function ersStatus(d)
-  local ers = d.carBase and d.carBase.ers
-  if ers == nil then return { enabled = false, reason = 'pas d\'ERS (ni ers.ini ni kers.ini)' } end
-  if not ers.usable then return { enabled = false, reason = ers.reason, notes = ers.notes } end
-  if d.carState.ok and d.carState.flags.kersPresent == false then
-    return { enabled = false, reason = 'AC n\'annonce pas d\'ERS pour cette voiture (kersPresent)', notes = ers.notes }
-  end
-  return { enabled = true, notes = ers.notes }
-end
 
 local function discover(ctx)
   local d = { static = app.static, clockOk = app.clock ~= nil, clockReason = app.clockReason, clockSource = app.clockSource,
@@ -601,6 +470,7 @@ local function discover(ctx)
       cache.car, cache.carId, cache.fingerprint = d.car, carId, d.fingerprint
     end
   end
+  ctx.tick()
   d.carState = Datasource.readCarState(host, 0)
   ctx.tick()
   d.telemetry = Datasource.telemetryCheck(host, 0)
@@ -616,36 +486,7 @@ local function discover(ctx)
   -- Modèle de voiture (paramètres de base) et espace de setup vérifié contre l'état du jeu (§10.3).
   -- D7 : une voiture inattendue ne doit pas faire perdre la découverte ni le rapport J0.
   if d.car then
-    local okCar, why = pcall(function()
-      -- rendus de main entre les étapes : modèle de voiture (DRS, ERS compris), espace de tous les crans
-      d.carBase, d.carBaseMissing = CarModel.build(d.car, d.carState, ctx.tick)
-      ctx.tick()
-      d.space = SetupSpace.build({ setupIni = d.car.ini['setup.ini'], spinners = d.setup.spinners, ratios = d.car.ratios,
-        tick = ctx.tick })
-      ctx.tick()
-      d.verifyRows = SetupSpace.verify(d.space, d.carState, d.carBase)
-      ctx.tick()
-      SetupSpace.attach(d.space, d.carBase)
-      ctx.tick()
-      -- repère de hauteur de l'aéro vérifié au stand : hauteur de caisse optimisable (recherche réduite)
-      d.rideFrame = CarModel.verifyRideFrame(d.carBase, d.carState)
-      local frame = d.rideFrame.status
-      if frame == 'vérifié' or frame == 'corrigé' or frame == 'sans objet' then
-        if frame == 'corrigé' then d.carBase.wingHeightOffset = d.rideFrame.offsets end
-        SetupSpace.release(d.space, 'rod', SetupSpace.REDUCED, 'repère de hauteur de l\'aéro ' .. frame
-          .. (frame == 'corrigé' and ' par la mesure au stand (à confirmer)' or ''))
-      end
-      d.optimizable = SetupSpace.optimizable(d.space)
-      -- composé monté (D18) : retrouvé par son index CSP ; illisible -> composé par défaut, signalé
-      if d.compoundIndex ~= nil then
-        d.compoundSlot = CarModel.compoundSlot(d.carBase, d.compoundIndex)
-        if d.compoundSlot == nil then
-          d.compoundProblem = 'composé monté (index ' .. d.compoundIndex .. ') absent ou illisible dans tyres.ini'
-        end
-      else
-        d.compoundAssumed = true
-      end
-    end)
+    local okCar, why = pcall(Baseline.car, d, ctx.tick)
     if not okCar then
       d.carBase, d.carBaseMissing, d.space, d.verifyRows, d.optimizable = nil, nil, nil, nil, nil
       d.carModelError = Util.truncate(tostring(why), K.textMax.error)
@@ -669,7 +510,7 @@ local function discover(ctx)
     end
   end
   -- D7 : une erreur du modèle de circuit ne doit pas faire échouer toute la découverte.
-  local okModel, model, why = pcall(TrackModel.build, d.track, d.trackFiles, app.settings.ds, ctx.tick)
+  local okModel, model, why = pcall(TrackModel.build, d.track, d.trackFiles, app.settings.ds, ctx.tick, app.lastDiscovery)
   if okModel then
     d.trackModel, d.trackModelReason = model, why
   else
@@ -677,15 +518,19 @@ local function discover(ctx)
   end
   d.raycast = Datasource.probeRaycast(host, 0)
   ctx.tick()
-  d.drs = drsStatus(d)
-  d.ers = ersStatus(d)
+  d.drs, d.ers = Baseline.drsStatus(d), Baseline.ersStatus(d)
   d.store = { status = app.store.status, loaded = app.store.loaded, reason = app.store.reason }
   if d.trackModel and d.carBase and #d.carBaseMissing == 0 and d.space then
-    d.conditions = conditionsOf(d)
-    local okSim, sim = pcall(simulateCurrent, d, ctx)
+    d.conditions = Baseline.conditions(d, app.absActiveOf(d))
+    local scratch = app.discoveryBuffers
+    app.discoveryBuffers = nil
+    local okSim, sim, buffers = pcall(Baseline.simulate, d, ctx, scratch)
+    if okSim then app.discoveryBuffers = buffers end
     d.simCurrent = okSim and sim or { reason = 'erreur de simulation : ' .. tostring(sim) }
   end
+  ctx.tick()
   d.caps = Caps.evaluate(app.static, d)
+  ctx.tick()
   return d
 end
 
@@ -721,19 +566,7 @@ local function scheduleReport(d)
   end)
 end
 
--- Réglages de suspension libérés par la rugosité mesurée (H17) ; butées et course avant butée restent
--- conservées (H16 à confirmer).
-local SUSPENSION_KINDS = { 'spring', 'heave', 'damperSlow', 'damperFast' }
 
--- Pneus de la voiture avec sensibilité à la charge (LS_EXPY) : sinon la suspension n'est pas libérée par la rugosité.
-local function tyresLoadSensitive(d)
-  for _, c in ipairs(d.carBase and d.carBase.compounds or {}) do
-    if not (c.front and c.front.lsExpY and c.rear and c.rear.lsExpY) then return false end
-  end
-  return true
-end
-local NO_LOAD_SENSITIVITY = 'conservé : pneus sans sensibilité à la charge (ancien format de tyres.ini), effet de la '
-  .. 'rugosité non modélisable'
 -- Raison de ne pas reprendre une entrée stockée par une autre version du modèle ou pour d'autres fichiers
 -- de la voiture (D9), ou nil.
 local function staleReason(entry, d)
@@ -749,18 +582,13 @@ local function restoreCalibration(d, cal, index, bucket)
     local b = K.calibBounds[key]
     if cal[key] <= b[1] + 1e-9 or cal[key] >= b[2] - 1e-9 then return 'facteur en butée' end
   end
-  local stale = staleReason(cal, d)
+  local stale = app.Conditions.calibrationReason(cal, d)
   if stale then return stale end
-  local road = d.conditions and d.conditions.roadTemp
-  if not Util.isFinite(cal.roadTemp) then return 'température de piste inconnue' end
-  if Util.isFinite(road) and math.abs(cal.roadTemp - road) > K.storeCalTempTol then
-    return 'piste à ' .. Util.fmt(cal.roadTemp, 0) .. ' °C contre ' .. Util.fmt(road, 0) .. ' °C aujourd\'hui'
-  end
   local factors, identified = {}, {}
   for _, key in ipairs(Calibration.KEYS) do factors[key], identified[key] = cal[key], cal['id_' .. key] == true end
   local key = calKey(index, bucket)
   app.calibrations[key] = { state = 'done', compoundIndex = index, bucket = bucket, runs = 0, result = { factors = factors,
-    usable = true, stored = true, atBound = {}, identified = identified, runs = {},
+    usable = true, stored = true, basis = cal, atBound = {}, identified = identified, runs = {},
     compoundIndex = index } }
   if bucket == app.wet.state then app.calibration = app.calibrations[key] end
   return nil
@@ -778,18 +606,7 @@ local function restoreRoughness(d, rough)
   d.conditions.roughness = rough.G0
   app.roughness = { G0 = rough.G0, front = rough.front, rear = rough.rear, speed = rough.speed, consistent = true,
     stored = true }
-  if not tyresLoadSensitive(d) then
-    for _, var in ipairs(d.space.vars) do
-      for _, kind in ipairs(SUSPENSION_KINDS) do
-        if var.kind == kind and var.class == SetupSpace.EXCLUDED then var.reason = NO_LOAD_SENSITIVITY end
-      end
-    end
-    return nil
-  end
-  for _, kind in ipairs(SUSPENSION_KINDS) do
-    SetupSpace.release(d.space, kind, SetupSpace.REDUCED, 'rugosité mesurée lors d\'une séance précédente')
-  end
-  d.optimizable = SetupSpace.optimizable(d.space)
+  Baseline.applyRoughness(d, 'rugosité mesurée lors d\'une séance précédente')
   return nil
 end
 
@@ -802,7 +619,7 @@ local function findRenamed(folder, name, hash)
   local root = Util.fileRoot(name)
   for i = 1, math.min(#list, K.scanMaxFiles) do
     local candidate = list[i]
-    if type(candidate) == 'string' and candidate ~= name and Util.fileRoot(candidate) == root then
+    if Util.isSetupFile(candidate) and candidate ~= name and Util.fileRoot(candidate) == root then
       if hash == nil then return candidate, nil end
       local okL, text = Util.call(Util.get(host.io, 'load'), folder .. '/' .. candidate)
       if okL and type(text) == 'string' and Util.hashString(text) == hash then return candidate, text end
@@ -813,10 +630,26 @@ end
 
 -- Données d'une séance précédente (§13), validées et datées : calibration du composé monté (piste à
 -- K.storeCalTempTol près), rugosité de la piste, derniers setups enregistrés.
+function app.checkCalibrations(d, road)
+  if not d then return end
+  for key, c in pairs(app.calibrations) do
+    local result = c.result or c.previous
+    if result and result.usable and app.Conditions.calibrationReason(result.basis, d, road) then
+      if c.state == 'running' then
+        c.previous = nil
+      else
+        if app.calibration == c then app.calibration = nil end
+        app.calibrations[key] = nil
+      end
+    end
+  end
+end
+
 local function restoreStored(d)
   local now = stamp()
   local index = d.compoundIndex or -1
   local notes = {}
+  app.checkCalibrations(d)
   local cal = Store.get(app.store, storeKey('cal', d, index), now)
   if cal and app.calibrations[index] == nil then
     local why = restoreCalibration(d, cal, index, 'sec')
@@ -838,14 +671,12 @@ local function restoreStored(d)
     app.storeNote = app.storeNote:sub(1, 1):upper() .. app.storeNote:sub(2)
     log('INFO', 'store', app.storeNote)
   end
-  -- nombre de tours de la course saisi pour ce circuit
-  local rlaps = Store.get(app.store, storeKey('rlaps', d), now)
-  app.raceLaps = rlaps and rlaps.laps or nil
-  -- séance de course (05/11/2026) : le nombre de tours de cette course, lu dans la séance (estimé pour une course au temps),
-  -- sauf s'il a été saisi pendant elle
-  if raceSession() and app.raceLapsTyped ~= app.conditionsKey then
-    local n = app.sessionRaceLaps and app.sessionRaceLaps(d) or nil
-    if n then app.raceLaps = n end
+  -- Une saisie reste prioritaire pendant la séance, y compris si le stockage est indisponible.
+  app.raceLapsKey = storeKey('rlaps', d)
+  if not app.raceLapsTyped then
+    local rlaps = Store.get(app.store, app.raceLapsKey, now)
+    local planned = raceSession() and sessionRaceLaps(d) or nil
+    app.raceLaps = planned or (rlaps and rlaps.laps)
   end
   app.lastSaved = {}
   local folder = Exporter.targetFolder(host)
@@ -918,6 +749,8 @@ local function startDiscovery()
   app.discovery, app.report, app.discoveryError, app.quali, app.race = nil, nil, nil, nil, nil
   app.discoveryState = 'running'
   app.discoverySeq = app.loadSeq or 0
+  -- Après confirmation, une relecture manuelle remplit aussi la demande automatique du chargement.
+  if app.refine and not app.loadCheck then app.refine.needsDiscovery = false end
   app.conditionsKey = app.context and app.context.conditionsKey or nil
   app.pendingSessionKey = nil
   -- lectures de la découverte faites une fois ici, sur le fil principal, pour le rapport J0 (issue n° 2) ; jamais en
@@ -938,53 +771,56 @@ end
 -- cours ne change jamais de conditions (reproductibilité, §10.5).
 
 local function computeConditions(d)
-  local out = {}
-  for key, value in pairs(d.conditions or {}) do out[key] = value end
-  -- relues à l'instant du lancement (le contexte n'est relu qu'à 1 Hz)
   local c = Datasource.readContext(host)
   if not c.ok then c = app.context or {} end
-  for _, key in ipairs({ 'airTemp', 'roadTemp', 'roadGrip' }) do
-    if Util.isFinite(c[key]) then out[key] = c[key] end
-  end
-  -- état de la piste figé au lancement (hystérésis, D16 amendé) ; humidité et eau de la piste ; eau sous
-  -- les pneus mesurée sur le dernier tour valide mouillé, sinon estimée par le modèle (H26)
-  out.bucket = app.wet.state
-  out.wetness = Util.isFinite(c.rainWetness) and Util.clamp(c.rainWetness, 0, 1) or nil
-  out.water = Util.isFinite(c.rainWater) and Util.clamp(c.rainWater, 0, 1) or nil
-  out.waterMm = nil
-  local last = app.recorder.laps.last
-  if out.bucket == 'pluie' and last and last.valid and last.bucket == 'pluie' and Util.isFinite(last.waterMm) then
-    out.waterMm = last.waterMm
-  end
-  if out.bucket ~= 'pluie' then out.wetness, out.water = 0, 0 end
-  return out
+  return app.Conditions.snapshot(d.conditions, c, app.wet.state, app.recorder.laps.last, app.now)
 end
 
--- Écart des conditions de piste actuelles à celles d'un calcul (K.conditionsTempStep, K.conditionsGripStep) :
--- texte, ou nil s'il est en deçà.
-local function conditionsDrift(ref)
-  local c = app.context
-  if not (ref and c) then return nil end
-  if ref.bucket and ref.bucket ~= app.wet.state then
-    return ref.bucket == 'pluie' and 'piste mouillée -> sèche' or 'piste sèche -> mouillée'
-  end
-  if ref.bucket == 'pluie' and Util.isFinite(ref.water) and Util.isFinite(c.rainWater)
-      and math.abs(c.rainWater - ref.water) >= K.conditionsWaterStep - K.conditionsEps then
-    return 'eau sur la piste ' .. Util.fmt(ref.water * 100, 0) .. ' -> ' .. Util.fmt(c.rainWater * 100, 0) .. ' %'
-  end
-  local function moved(key, step)
-    return Util.isFinite(ref[key]) and Util.isFinite(c[key]) and math.abs(c[key] - ref[key]) >= step - K.conditionsEps
-  end
-  if moved('roadTemp', K.conditionsTempStep) then
-    return 'piste ' .. Util.fmt(ref.roadTemp, 1) .. ' -> ' .. Util.fmt(c.roadTemp, 1) .. ' °C'
-  end
-  if moved('airTemp', K.conditionsTempStep) then
-    return 'air ' .. Util.fmt(ref.airTemp, 1) .. ' -> ' .. Util.fmt(c.airTemp, 1) .. ' °C'
-  end
-  if moved('roadGrip', K.conditionsGripStep) then
-    return 'adhérence ' .. Util.fmt(ref.roadGrip * 100, 1) .. ' -> ' .. Util.fmt(c.roadGrip * 100, 1) .. ' %'
-  end
+local function conditionsDrift(ref, current)
+  return app.Conditions.drift(ref, current or app.context, app.wet.state, app.now)
+end
+
+function app.calcInputs(kind)
+  local rules = app.companionUsing and app.Companion.rules(app.companion) or nil
+  local drs = app.companionUsing and app.Companion.drsAllowed(app.companion) == false
+  local d = app.discovery or app.lastDiscovery
+  local inputs = app.Refine.inputs(kind, app.settings, app.raceLaps, rules, drs, app.contextKey)
+  inputs.data = d and d.fingerprint
+  return inputs
+end
+
+function app.expired(kind, rec, readLive)
+  if not rec then return nil end
+  if rec.expired then return rec.expired end
+  local changed = rec.inputs and app.Refine.drift(rec.inputs, app.calcInputs(kind))
+  if changed then return changed end
+  if not rec.conditions then return nil end
+  local c = readLive and Datasource.readContext(host) or app.context
+  if readLive and not (c and c.ok and c.key == app.contextKey) then return 'Contexte de jeu indisponible.' end
+  local drift = conditionsDrift(rec.conditions, c)
+  if drift then return 'Conditions modifiées. Relancez le calcul.' end
   return nil
+end
+
+function app.invalidate(kind)
+  local q, r, saved = app[kind], app.refines[kind], app.saved[kind]
+  local reason = q and q.inputs and app.Refine.drift(q.inputs, app.calcInputs(kind))
+  if reason then
+    q.expired, q.stale = reason, reason
+    if q.state == 'running' then Util.schedulerCancel(app.scheduler, kind) end
+  end
+  if saved and saved.inputs and app.Refine.drift(saved.inputs, app.calcInputs(kind)) then app.saved[kind] = nil end
+  for _, e in ipairs(r and r.history or {}) do
+    if e.version and (e.status == nil or e.status == 'essai') then
+      local stale = app.expired(kind, e)
+      if stale then
+        e.expired, e.status, e.ready = stale, 'périmée', false
+        e.snapshot, e.preview, e.originalView = nil, nil, nil
+        if r.driven == e.version then r.driven = nil end
+        r.waiting, r.due, r.nextAt = stale, true, nil
+      end
+    end
+  end
 end
 
 -- Mode en ligne (demande de Vincent du 03/11/2026 : « exactement pareil que le mode hors ligne ») : seule décision de la
@@ -997,6 +833,43 @@ local function onlinePause(online)
   return nil
 end
 
+-- Nouvelle séance signalée par le jeu, son horloge ou les chronos officiels. Dans ce dernier cas,
+-- le premier tour vient déjà d'être enregistré. La boucle le recrédite après la remise à zéro.
+function app.newSessionMeasurements(last)
+  local rec = app.recorder
+  Recorder.newSession(rec)
+  app.Companion.newSession(app.companion)
+  app.sessionGen = (app.sessionGen or 0) + 1
+  app.raceLapsTyped = nil
+  app.clearDistanceNotice()
+  -- Un redémarrage peut garder le même numéro. Relire la distance même sans nouvelle découverte.
+  if raceSession() and app.context.conditionsKey == app.conditionsKey and app.discovery then
+    local live = Datasource.readContext(host)
+    if live.ok and live.key == app.contextKey and live.conditionsKey == app.conditionsKey then
+      local session = Datasource.readSession(host)
+      local laps = session.ok and sessionRaceLaps(app.discovery, session.session)
+      if laps then
+        app.discovery.session = session
+        if laps ~= app.raceLaps then
+          app.raceLaps = laps
+          app.invalidate('race')
+        end
+      end
+    end
+  end
+  if app.loadCheck then app.loadCheck.interrupted = true end
+  if app.pitStrategy then app.clearPit() end
+  if not last then
+    Recorder.abort(rec, 'nouvelle séance')
+    rec.pending, rec.lastLapCount = nil, nil
+    app.wet.pending, app.wet.pendingSince = nil, nil
+  end
+  rec.laps.last = last
+  app.acBestSeen, app.retouchPending, app.fuelSamples = nil, nil, nil
+  app.perf.window = nil
+  for _, r in pairs(app.refines) do app.Memory.resetMinimum(r, app.wet.state) end
+end
+
 -- Horloge de la séance revenue en arrière (séance recommencée : sim.time repart du début) : les échéances et les instants
 -- retenus sont décalés d'autant, rien ne reste bloqué jusqu'à ce que l'horloge rattrape l'ancienne valeur (relecture du
 -- contexte, nouvelle tentative de l'affinage, arrivée, setup surveillé, fichiers de la mémoire).
@@ -1004,6 +877,7 @@ local function clockRewound()
   local last = app.lastNow
   app.lastNow = app.now
   if last == nil or app.now >= last - K.contextPeriod then return end
+  app.newSessionMeasurements()
   local back = last - app.now
   app.nextContextAt = math.min(app.nextContextAt - back, app.now)
   local r = app.refine
@@ -1041,6 +915,7 @@ local function refreshContext()
     -- audit L03 : état neutre publié une fois en entrant en pause (replay, pause en ligne, contexte illisible)
     if inert and app.companion then app.Companion.publishIdle(app.companion, host) end
     if inert then
+      for _, r in pairs(app.refines) do app.dropIntent(r) end
       -- replay, pause en ligne (décision de Vincent du 12/11/2026) : calculs gelés (l'ordonnanceur ne tourne plus), repris
       -- au retour ; contexte illisible : rien n'est sûr, tout est annulé
       if not c.ok then
@@ -1092,6 +967,10 @@ local function refreshContext()
   if c.key ~= app.contextKey then
     if app.contextKey then log('INFO', 'context', 'Voiture ou circuit changé : résultats périmés, nouvelle découverte') end
     app.contextKey = c.key
+    app.Files.reset(app, host, c.key)
+    app.raceLaps, app.raceLapsTyped, app.raceLapsKey = nil, nil, nil
+    app.clearDistanceNotice()
+    app.discoveryBuffers = nil
     app.recorder, app.knownSetups, app.proposals, app.calibration, app.reconnaissance = Recorder.new(), {}, {}, nil, nil
     app.measureOnly, app.knownOrder, app.reconnaissanceTries = nil, {}, 0
     app.calibrations, app.validations = {}, {}
@@ -1106,7 +985,7 @@ local function refreshContext()
     app.acBestSeen, app.recSessionKey = nil, c.conditionsKey
     -- audit F09 (ET04) et F05 (ST05) : consommation mesurée sur l'ancien circuit et rangements prévus dans son dossier
     -- oubliés
-    app.fuelSamples, app.fileOps = nil, {}
+    app.fuelSamples = nil
     startDiscovery()
   elseif app.discoveryState == 'idle' then
     startDiscovery()
@@ -1120,11 +999,7 @@ local function refreshContext()
   -- vos meilleurs tours de la séance (relecture du 09/11/2026) : suivis à part de la découverte, qui peut prendre la clé de
   -- la nouvelle séance avant sa confirmation
   if c.conditionsKey and c.conditionsKey ~= app.recSessionKey then
-    if app.recSessionKey then
-      Recorder.newSession(app.recorder); app.Companion.newSession(app.companion)
-      app.acBestSeen = nil
-      app.wet.pending, app.wet.pendingSince = nil, nil
-    end
+    if app.recSessionKey then app.newSessionMeasurements() end
     app.recSessionKey = c.conditionsKey
   end
   if app.conditionsKey == nil then app.conditionsKey = c.conditionsKey end
@@ -1186,14 +1061,15 @@ local function refreshContext()
     app.raceFinishAt = raceState == 'arrivée' and app.now or nil
     if raceState then log('INFO', 'race', 'Séance de course : ' .. raceState) end
   end
-  -- résultats calculés dans d'autres conditions de piste : signalés, sans blocage (décision de Vincent
-  -- du 20/10/2026) ; un calcul en cours va au bout et son résultat est signalé
+  -- Signaler les variations pendant la recherche et revérifier la validité au moment de publier.
+  app.checkCalibrations(app.discovery, c.roadTemp)
   for _, kind in ipairs({ 'quali', 'race' }) do
+    app.invalidate(kind)
     local q = app[kind]
-    if q and q.conditions then
+    if q and q.conditions and not q.expired then
       local drift = conditionsDrift(q.conditions)
       if q.state == 'running' and drift then q.conditionsChanged = q.conditionsChanged or drift end
-      q.stale = nil
+      q.stale, q.invalidConditions = nil, drift
       if q.state == 'done' and drift then
         q.stale = 'Calculé dans d\'autres conditions (' .. drift .. ') : recalculer pour les conditions actuelles.'
       elseif q.state == 'done' and q.conditionsChanged then
@@ -1231,7 +1107,10 @@ local function startCalibration(compoundIndex, bucket)
     local known = app.knownSetups[signature]
     local lap = Recorder.best(app.recorder, signature, bucket)
     -- ABS changé pendant le tour (audit R06) : pas un tour de calibration
-    if lap and known.setup and (known.compoundIndex or -1) == compoundIndex and not lap.absChanged then
+    local basis = lap and { roadTemp = lap.conditions and lap.conditions.roadTemp, data = lap.data or d.fingerprint,
+      model = lap.model or K.modelVersion }
+    if app.Memory.comparable(lap) and known.setup and (known.compoundIndex or -1) == compoundIndex
+        and not app.Conditions.calibrationReason(basis, d, app.context and app.context.roadTemp) then
       chosen[#chosen + 1] = { lap = lap, known = known, signature = signature }
     end
   end
@@ -1243,7 +1122,7 @@ local function startCalibration(compoundIndex, bucket)
   app.calibrations[key] = c
   app.calibration = c
   local track, base = d.trackModel, d.carBase
-  local absNow = app.absActiveOf and app.absActiveOf(d) or nil
+  local absNow = app.absActiveOf(d)
   Util.schedulerAdd(app.scheduler, 'calibration', function(ctx)
     local runs = {}
     for _, pair in ipairs(chosen) do
@@ -1287,6 +1166,11 @@ local function startCalibration(compoundIndex, bucket)
         end
         local fields = { airTemp = lapMean('airTemp'), roadTemp = lapMean('roadTemp'),
           laps = #result.runs, data = d.fingerprint, model = K.modelVersion }
+        result.basis = fields
+        if app.Conditions.calibrationReason(fields, d, app.context and app.context.roadTemp) then
+          result.usable, result.reason = false, 'conditions de calibration modifiées'
+          return
+        end
         for _, factor in ipairs(Calibration.KEYS) do
           fields[factor], fields['id_' .. factor] = result.factors[factor], result.identified[factor] == true
         end
@@ -1307,8 +1191,10 @@ end
 -- Facteurs utilisables par composé (index CSP -> facteurs) sur un état de piste (l'actuel par défaut) :
 -- seulement les calibrations qui tiennent les seuils (§14.3) ; l'optimiseur applique ceux du composé qu'il
 -- retient (§9.2).
-local function usableFactors(bucket)
+local function usableFactors(bucket, road)
   bucket = bucket or app.wet.state
+  if not app.discovery then return {} end
+  app.checkCalibrations(app.discovery, road or (app.context and app.context.roadTemp))
   local map = {}
   for _, c in pairs(app.calibrations) do
     local r = c.result or c.previous
@@ -1335,16 +1221,7 @@ local function measureRoughness(d, lap)
       return
     end
     d.conditions.roughness = r.G0
-    for _, kind in ipairs(SUSPENSION_KINDS) do
-      if tyresLoadSensitive(d) then
-        SetupSpace.release(d.space, kind, SetupSpace.REDUCED, 'rugosité mesurée sur un tour')
-      else
-        for _, var in ipairs(d.space.vars) do
-          if var.kind == kind and var.class == SetupSpace.EXCLUDED then var.reason = NO_LOAD_SENSITIVITY end
-        end
-      end
-    end
-    d.optimizable = SetupSpace.optimizable(d.space)
+    Baseline.applyRoughness(d, 'rugosité mesurée sur un tour')
     Store.put(app.store, storeKey('rough', d), { G0 = r.G0, front = r.front, rear = r.rear, speed = r.speed,
       data = d.fingerprint, model = K.modelVersion }, stamp())
     log('INFO', 'roughness', 'Rugosité de la piste mesurée : suspension optimisable')
@@ -1368,14 +1245,15 @@ local function startValidation(kind)
   local bucket = app.proposalBuckets[kind] or 'sec'
   local lapO = originSignature and Recorder.best(app.recorder, originSignature, bucket)
   local lapP = signature and Recorder.best(app.recorder, signature, bucket)
-  if not (proposed and origin and lapO and lapP and d and d.trackModel and d.carBase and originSignature ~= signature) then
+  if not (proposed and origin and app.Memory.comparable(lapO) and app.Memory.comparable(lapP)
+      and d and d.trackModel and d.carBase and originSignature ~= signature) then
     return false
   end
   local v = { state = 'running', kind = kind }
   app.validations[kind] = v
   Util.schedulerCancel(app.scheduler, 'validation_' .. kind)
   local track, base = d.trackModel, d.carBase
-  local absNow = app.absActiveOf and app.absActiveOf(d) or nil
+  local absNow = app.absActiveOf(d)
   Util.schedulerAdd(app.scheduler, 'validation_' .. kind, function(ctx)
     local function predict(known, lap)
       local conditions, fuel = Calibration.lapConditions(lap)
@@ -1404,8 +1282,7 @@ local function startValidation(kind)
       for key, value in pairs(result) do v[key] = value end
       v.state = 'done'
       v.conforming, v.tolerance = Calibration.verdict(v.predicted, v.measured)
-      log('INFO', 'validation', 'Validation ' .. kind .. ' : gain prévu ' .. Util.fmt(v.predicted, 3) .. ' s, mesuré '
-        .. Util.fmt(v.measured, 3) .. ' s (' .. (v.conforming and 'conforme' or 'écart') .. ')')
+      log('INFO', 'validation', 'Validation ' .. kind .. ' · ' .. Ui.validationText(v))
     elseif result == 'cancelled' then
       v.state = 'cancelled'
     else
@@ -1459,11 +1336,7 @@ end
 local function recreditLap(lap, acCounted)
   local f = lap.family and app.recorder.laps.family[Recorder.bestKey(lap.family, lap.bucket)]
   if f == nil then return end
-  if lap.acValid and acCounted then f.acBest = lap.time end
-  if lap.valid and not (lap.traffic or lap.incident) then
-    f.sessionCount = 1
-    f.sessionBest = lap.time
-  end
+  app.Memory.credit(f, lap, acCounted, Recorder.raceLap(lap))
 end
 
 local function acBestCheck(lap)
@@ -1472,9 +1345,8 @@ local function acBestCheck(lap)
   if not (Util.isFinite(ms) and ms > 0) then
     -- chrono d'AC remis à zéro (séance recommencée, même clé de séance) : vos meilleurs tours aussi
     if app.acBestSeen and Util.isFinite(ms) then
-      Recorder.newSession(app.recorder); app.Companion.newSession(app.companion)
+      app.newSessionMeasurements(lap)
       recreditLap(lap, false)
-      app.acBestSeen = nil
     end
     return
   end
@@ -1482,7 +1354,7 @@ local function acBestCheck(lap)
   if app.acBestSeen and math.abs(best - app.acBestSeen) < K.lapTimeEps then return end
   -- chrono d'AC plus lent qu'avant : séance recommencée (même clé de séance) ; vos meilleurs tours repartent de zéro
   if app.acBestSeen and best > app.acBestSeen then
-    Recorder.newSession(app.recorder); app.Companion.newSession(app.companion)
+    app.newSessionMeasurements(lap)
     recreditLap(lap, true)
   end
   app.acBestSeen = best
@@ -1520,7 +1392,7 @@ local function memoryLap(lap)
           m.mean, m.laps = ((m.mean or 0) * n + lap.time) / (n + 1), n + 1
           memoryPut(m)
         end
-      elseif lap.acValid and (m.best == nil or lap.time < m.best - K.lapTimeEps) then
+      elseif app.Memory.comparable(lap) and lap.acValid and (m.best == nil or lap.time < m.best - K.lapTimeEps) then
         m.best = lap.time
         memoryPut(m)
       end
@@ -1563,13 +1435,15 @@ local function onLap(lap)
     log('INFO', 'lap', 'Répartition de freinage réglée par la voiture elle-même (elle va et vient dans le tour) : '
       .. 'ses variations ne rejettent plus les tours de cette voiture.')
   end
+  lap.observedAt = app.now
+  lap.data, lap.model = app.discovery and app.discovery.fingerprint, K.modelVersion
   acBestCheck(lap)
   memoryLap(lap)
   if app.retouchCheck then app.retouchCheck(lap) end
   app.fuelSample(lap)
-  -- meilleur tour d'AC dans le nom des fichiers de qualification (renommés voiture arrêtée)
+  -- Les chronos comparables seulement peuvent déplacer ou promouvoir une référence.
   if app.queueBestRename then app.queueBestRename(lap) end
-  if not lap.valid then
+  if not lap.valid or not Recorder.raceLap(lap) then
     -- tours rejetés pour trafic comptés (rapport J0, réglage des seuils)
     if lap.reason == Recorder.TRAFFIC_REASON then app.trafficRejects = (app.trafficRejects or 0) + 1 end
     -- affinage en attente de son minimum : le tour rejeté est dit à l'écran, avec sa raison (constat du 29/10/2026)
@@ -1590,10 +1464,10 @@ local function onLap(lap)
   local r = app.refine
   if r and r.active and not (trafficLap and r.kind ~= 'race') then
     -- minimum avant une proposition (décision de Vincent du 26/10/2026) : tours propres avec le setup en cours
-    if lap.family ~= nil and lap.family == r.minFamily then
+    if lap.family ~= nil and lap.family == r.minFamily and (lap.bucket or 'sec') == r.minBucket then
       r.minLaps = (r.minLaps or 0) + 1
     else
-      r.minFamily, r.minLaps, r.minTime = lap.family, 1, lap.time or 0
+      r.minFamily, r.minBucket, r.minLaps, r.minTime = lap.family, lap.bucket or 'sec', 1, lap.time or 0
     end
     if r.phase == 'tours' and app.refineMinReached then
       r.waiting = app.refineMinReached(r) and (r.kind == 'race' and 'tour de course compté : calcul du setup en cours'
@@ -1612,8 +1486,19 @@ local function onLap(lap)
       -- un tour propre apporte des données : nouvel essai tout de suite après un refus
       if r.laps >= app.settings.refineLaps or r.retry then r.due, r.nextAt = true, nil end
     end
+    -- Un tour seul ne distingue pas deux versions différant uniquement par l'essence.
+    local driven, matches = nil, 0
     for _, entry in ipairs(r.history) do
-      if entry.version and entry.signature == lap.signature then r.driven = entry.version end
+      if entry.version and entry.signature == lap.signature and entry.bucket == lap.bucket then
+        matches = matches + 1
+        driven = entry.version
+      end
+    end
+    if matches == 1 and not app.loaded[r.kind] then
+      local current = app.discovery and app.discovery.setup
+      for _, entry in ipairs(r.history) do
+        if entry.version == driven and current and Identity.sameValues(entry.text, current.text) then r.driven = driven end
+      end
     end
   end
   if trafficLap then return end
@@ -1696,28 +1581,86 @@ end
 -- Mode inerte vu dès la frame (le contexte n'est relu qu'à 1 Hz) : en ligne avec « Actif en ligne » décoché
 -- (onlinePause) ou en replay, rien n'est enregistré et le tour en cours est abandonné.
 local function inertNow(sim)
-  if app.inert then return true end
+  if app.inert or sim == nil then return true end
   local online = false
   for _, guard in ipairs(Datasource.CONTEXT_GUARDS) do
-    if Util.get(sim, guard.key) == true then
+    local value = Util.get(sim, guard.key)
+    if value == true then
       if guard.kind ~= 'online' then return true end
       online = true
+    elseif value ~= false and not (guard.absentIsFalse and value == nil) then
+      return true
     end
   end
   return online and onlinePause(true) ~= nil
 end
 
+host.canOperate = function(sim) return not inertNow(sim) end
+host.canPublish = function() return Exporter.replayBlocker(host, true) == nil end
+
+function host.clipboard(text)
+  local reason = Exporter.replayBlocker(host, true)
+  if reason then return false, reason end
+  return Util.call(Util.get(host.ac, 'setClipboardText'), text)
+end
+
+function host.openPage(url)
+  if Exporter.replayBlocker(host, true) or not Config.whkUrlAllowed(url) then return false end
+  local ok, result = Util.call(host.openURL, url)
+  return ok and result ~= false
+end
+host.checkLive = function(values)
+  return Datasource.checkLive(host, app.discovery or app.lastDiscovery, values)
+end
+
 -- Écriture du stockage ; chaque entrée retirée par la purge (stockage plein) est journalisée.
-function app.storeFlush(force)
-  local written = Store.flush(app.store, force)
+function app.raceLapsStored()
+  local s, key = app.store, app.raceLapsKey
+  local record = key and s.entries[key]
+  return s.status == 'ouvert' and not s.dirty and record ~= nil
+    and Util.isFinite(app.raceLaps) and app.raceLaps >= 1 and record.laps == app.raceLaps
+end
+
+function app.clearDistanceNotice()
+  if app.ui.message == app.distanceNotice then app.ui.message = nil end
+  app.distanceNotice = nil
+end
+
+function app.showDistanceNotice()
+  local kept = app.raceLapsStored()
+  local note = kept and 'tours, gardés pour ce circuit.' or 'tours pour cette séance.'
+  local message = 'Course : ' .. app.raceLaps .. ' ' .. note
+  local warning = Store.notice(app.store)
+  if not kept and warning then message = message .. ' ' .. warning end
+  app.ui.message, app.distanceNotice = message, message
+end
+
+function app.storeFlush(force, onlineSetting)
+  if not app.store.dirty or Exporter.replayBlocker(host, onlineSetting) then return false end
+  local failed = app.store.failed
+  local written = Store.flush(app.store, force, function() return Exporter.replayBlocker(host, onlineSetting) == nil end)
+  if app.store.failed and not failed then log('WARN', 'store', Store.notice(app.store) .. ' ' .. app.store.reason) end
+  local d = app.discovery
+  if d then d.store = { status = app.store.status, loaded = app.store.loaded, reason = app.store.reason } end
   local purged = app.store.purged
   if purged then
     app.store.purged = nil
     for _, key in ipairs(purged) do log('INFO', 'store_purge', 'Stockage plein : entrée retirée (' .. key .. ')') end
   end
+  -- Actualiser le message après une nouvelle tentative sans effacer une annonce plus récente.
+  if written and app.distanceNotice then
+    if app.ui.message == app.distanceNotice then app.showDistanceNotice() else app.distanceNotice = nil end
+  end
   return written
 end
 
+
+-- Confirmation d'une décision du pilote. Un fichier INI peut être enregistré même si sa référence reste en séance.
+function app.commitMemory(m)
+  local key = storeKey('mem', app.discovery, m.group, m.bucket)
+  app.store.requested = true
+  return key and app.storeFlush(true) and app.store.entries[key] ~= nil
+end
 
 -- Images/s en chute (tranche de calcul réduite) : nettement sous la moyenne habituelle du joueur, ou sous K.fpsFloor.
 function app.fpsSlow(fps)
@@ -1772,7 +1715,8 @@ function app.companionState()
   end
   if e then s.ver = (e.status == 'validée' and 'v' or 'e') .. e.version end
   local q = app[kind]
-  local view = (e and e.view) or (q and q.state == 'done' and q.result) or nil
+  local view = Ui.resultFor(q, e)
+  if e and e.status == 'essai' and e.trial then view = e.trial.view end
   if view then
     local t = view.tyres or {}
     s.hotF, s.hotR = t.F and t.F.hotProposed, t.R and t.R.hotProposed
@@ -1781,16 +1725,19 @@ function app.companionState()
   end
   local d = app.discovery
   s.compound = d and app.compoundShort(d.compoundIndex)
-  s.pitc = app.pitCompoundSet and app.compoundShort(app.pitCompoundSet)
+  if app.pitCompoundSet and app.pitStrategy and Exporter.pitMatches(host, app.pitStrategy.preset, app.pitCompoundSet) then
+    s.pitc = app.compoundShort(app.pitCompoundSet)
+  end
   -- audit L01 (21/12/2026) : « prête » seulement quand la version l'est vraiment (au stand, e.ready) ; readyN reste un
   -- numéro de version, celui de la dernière version prête : il ne monte qu'à ce moment-là
   local readyN = 0
   for _, x in ipairs(rr and rr.history or {}) do
-    if x.version and x.ready and x.version > readyN then readyN = x.version end
+    if x.version and x.ready and not x.selectionNote and x.version > readyN then readyN = x.version end
   end
   s.readyN = readyN
   if rr and rr.active then
-    s.tune = (last and last.ready and last.version ~= rr.driven and last.status ~= 'écartée' and last.status ~= 'validée')
+    s.tune = (last and last.ready and not last.selectionNote and last.version ~= rr.driven
+       and last.status ~= 'écartée' and last.status ~= 'validée')
       and 'ready' or 'running'
   end
   -- verdict sur les tours de l'essai en place (mêmes temps que l'interface : Ui.versionModel)
@@ -1808,11 +1755,12 @@ function app.companionState()
       s.tv = m.realGain > 0 and 'better' or 'worse'
     end
     local best, bestGain = nil, 0
-    for _, c in ipairs(e.changeList or {}) do
+    local changes = view and view.changes or e.changeList
+    for _, c in ipairs(changes or {}) do
       local gain = c.contribution or 0
       if c.var and gain > bestGain then best, bestGain = c.var.kind, gain end
     end
-    s.tch = best and app.companionChangeWord[best] or '-'
+    s.tch = best and not (view and view.partial) and app.companionChangeWord[best] or '-'
     if trial.version ~= e.version then
       trial.version, trial.laps = e.version, 0
     end
@@ -2008,6 +1956,21 @@ local function refreshCaps()
   end
 end
 
+function app.clearPit()
+  app.pitStrategy, app.pitCompoundSet = nil, nil
+  refreshCaps()
+end
+
+-- Même contrôle des crans avant une copie explicite, une sauvegarde de sécurité ou une promotion.
+function app.observedSetup()
+  local text = app.currentSetupText()
+  local problem = app.setupProblem(text, app.discovery or app.lastDiscovery)
+  if problem then return nil, problem end
+  local values, why = app.Loader.observe(host, text)
+  if not values then return nil, why end
+  return text, nil, values
+end
+
 -- Test d'écriture (D17), sur clic uniquement : copie exacte du setup courant dans un nouveau
 -- fichier, relu après écriture. Le résultat met à jour la capacité et le rapport J0.
 local function saveCopy()
@@ -2015,7 +1978,9 @@ local function saveCopy()
     app.ui.message = 'Enregistrement impossible : ' .. app.inert
     return
   end
-  local r = Exporter.saveCopy(host, app.context and app.context.systemTime or 0, nil, fileStamp(), app.currentSetupText())
+  local text, why = app.observedSetup()
+  local r = text and Exporter.saveCopy(host, app.context and app.context.systemTime or 0, nil, fileStamp(), text)
+    or { ok = false, reason = why }
   app.writeTest = r
   if r.ok then
     app.ui.message = 'Copie du setup enregistrée : ' .. r.path .. ' (' .. r.bytes .. ' octets, relue et identique).'
@@ -2057,7 +2022,7 @@ local function qualiBlocker()
   if d.simCurrent == nil or d.simCurrent.time == nil then
     return 'setup actuel non simulable (' .. tostring(d.simCurrent and d.simCurrent.reason) .. ')'
   end
-  if #d.optimizable == 0 then return 'aucun réglage optimisable' end
+  if #d.optimizable == 0 and not (d.space and d.space.byKey.fuel) then return 'aucun réglage optimisable' end
   return nil
 end
 app.qualiBlocker = qualiBlocker
@@ -2069,7 +2034,8 @@ function app.qualiImpossible()
   if app.inert or app.discoveryState ~= 'done' then return nil end
   local d = app.discovery
   if d.carModelError or (d.car and d.car.ini['car.ini'] == nil and d.car.ini['tyres.ini'] == nil)
-      or d.carBase == nil or #(d.carBaseMissing or {}) > 0 or d.space == nil or #(d.optimizable or {}) == 0 then
+      or d.carBase == nil or #(d.carBaseMissing or {}) > 0 or d.space == nil
+    or (#(d.optimizable or {}) == 0 and not d.space.byKey.fuel) then
     return qualiBlocker()
   end
   return nil
@@ -2084,38 +2050,54 @@ local function raceReference()
   local bucket = app.wet and app.wet.state or 'sec'
   for _, group in ipairs({ 'qualif', 'essai' }) do
     local m = app.memory[group .. '|' .. bucket]
-    if m and m.text and not m.problem then return m, group .. '|' .. bucket end
+    if m and m.text and not m.problem and m.file and not app.Files.isTrial(m.file, Config.fileWords) then
+      return m, group .. '|' .. bucket
+    end
   end
   return nil, nil
 end
 
--- Course commencée dans cette séance (relecture du 02/11/2026 : la v1 de course essayée et chargée bloquait la suite) :
--- une version proposée par l'affinage de la course de cette séance, ou un setup de course chargé par SetupLab et toujours
--- dans la voiture. Elle continue alors depuis le setup dans la voiture, comme le tour rapide.
-local function raceStarted()
-  local rr = app.refines and app.refines.race
+-- Seule une course vraiment chargée et toujours en place peut continuer sans repartir de la qualification.
+local function raceStarted(verify)
+  local l = app.loaded and app.loaded.race
+  local d = app.discovery or app.lastDiscovery
+  if not (l and l.values and l.name and d and d.setup and app.lastLoadKind == 'race') then return false end
+  local bucket = app.wet.state
+  local m = app.memory['course|' .. bucket]
+  local reference = m and not m.problem and m.file == l.name and m or nil
+  local rr = app.refines.race
   if rr and rr.sessionKey == app.conditionsKey then
     for _, e in ipairs(rr.history or {}) do
-      if e.version then return true end
+      local item = e.status == 'essai' and e.trial or e.status == 'validée' and e
+      if item and e.bucket == bucket and item.file == l.name and (not item.recycled or rr.driven == e.version) then
+        reference = item
+      end
     end
   end
-  local l = app.loaded and app.loaded.race
-  local d = app.discovery
-  if not (l and type(l.values) == 'table' and d and d.setup and type(d.setup.spinners) == 'table') then return false end
-  if l.family == nil then
-    l.family = select(2, fileSignatures(d, l.values))
+  if not reference or not Identity.equal(l.values, Identity.values(reference.text)) then return false end
+  if verify then
+    if reference.recycled then
+      -- Le temporaire d'un essai confirmé est rangé par SetupLab. Il ne justifie jamais un autre chargement.
+      local folder = Exporter.targetFolder(host)
+      if not folder or reference.path ~= folder .. '/' .. l.name or app.written[l.name] or Exporter.replayBlocker(host) then
+        return false
+      end
+      local okE, exists = Util.call(Util.get(host.io, 'fileExists'), reference.path)
+      if not okE or exists ~= false then return false end
+    elseif not Exporter.intact(host, reference) then
+      return false
+    end
+    return app.Loader.ready(host, app.currentSetupText(), reference.text)
   end
+  if not l.family then l.family = select(2, fileSignatures(d, l.values)) end
   local family = app.inCarFamily and app.inCarFamily() or d.family
   return family ~= nil and family == l.family
 end
 app.raceStarted = raceStarted
 
-local function raceQualiBase()
+local function raceQualiBase(verify)
   local m = raceReference()
-  -- un setup de qualification de SetupLab dans la voiture (validé ou essai, d'une séance précédente comprise, réenregistré
-  -- depuis le menu d'AC compris) sert de référence (demande de Vincent du 02/11/2026) ; course commencée : celui de la
-  -- voiture
-  local inCar = raceStarted() or (app.qualiInCar and app.qualiInCar()) or nil
+  local inCar = raceStarted(verify) or (app.qualiInCar and app.qualiInCar(verify)) or nil
   if inCar == nil then
     local files = app.qualiFiles and app.qualiFiles() or {}
     if m == nil then
@@ -2126,25 +2108,16 @@ local function raceQualiBase()
       return 'charger depuis le menu de setup d\'AC un de vos setups de qualification de SetupLab : la course partira de lui',
         'loadfile'
     end
-    -- monté dans la voiture : setup de la voiture (relu au stand), ou chargé et vérifié depuis (avant la nouvelle découverte)
-    local d = app.discovery
-    local family = app.inCarFamily and app.inCarFamily() or (d and d.family)
-    local loaded = false
-    for _, l in pairs(app.loaded) do loaded = loaded or (l.name ~= nil and l.name == m.file) end
-    -- audit F02 (CO06) : le nom du dernier chargement ne suffit plus quand la famille lue dans la voiture en diffère
-    -- (retouche ou autre setup chargé depuis le menu d'AC)
-    if not ((loaded and not family) or (family and m.family and family == m.family)) then
-      return 'charger d\'abord le setup de qualification validé (' .. tostring(m.file) .. ') : la course part de lui'
-        .. (#files > 1 and ' ; ou un autre de vos setups de qualification depuis le menu de setup d\'AC' or ''), 'load'
-    end
+    return 'charger d\'abord le setup de qualification validé (' .. tostring(m.file) .. ') : la course part de lui'
+      .. (#files > 1 and ' ; ou un autre de vos setups de qualification depuis le menu de setup d\'AC' or ''), 'load'
   end
   return nil, nil
 end
 
 -- Garde de la course : départ (setup de qualification de SetupLab ; en séance de course, le setup en place suffit,
 -- choix de Vincent du 05/11/2026 « partir du setup en place ») et nombre de tours. Renvoie la raison et l'action.
-local function raceBlocker()
-  local why, action = raceQualiBase()
+local function raceBlocker(verify)
+  local why, action = raceQualiBase(verify)
   if why and not raceSession() then return why, action end
   if not (Util.isFinite(app.raceLaps) and app.raceLaps >= 1) then return 'saisir le nombre de tours de la course', 'laps' end
   return nil, nil
@@ -2228,7 +2201,8 @@ local function raceMeasures(d, bucket)
   -- séance de course : à défaut d'un tour libre, le dernier tour de course (en trafic) du setup donne la consommation et
   -- l'usure (choix de Vincent du 05/11/2026)
   local last = app.recorder.laps.last
-  if lap == nil and last and last.valid and last.signature == d.signature and last.bucket == bucket then lap = last end
+  if not lap and last and last.valid and last.signature == d.signature and last.bucket == bucket
+      and Recorder.raceLap(last) then lap = last end
   if lap then
     m.lapTimeMeasured = lap.time
     if lap.fuelStart and lap.fuelEnd and lap.fuelStart > lap.fuelEnd then m.fuelPerLapMeasured = lap.fuelStart - lap.fuelEnd end
@@ -2245,7 +2219,7 @@ end
 -- d'un relais en cours), sinon son meilleur tour, sur le même état de piste ; nil sans tour.
 local function tyreStateOf(d, bucket)
   local last = app.recorder.laps.last
-  local lap = (last and last.valid and last.signature == d.signature and last.bucket == bucket) and last
+  local lap = (last and last.valid and last.signature == d.signature and last.bucket == bucket and Recorder.raceLap(last)) and last
     or Recorder.best(app.recorder, d.signature, bucket)
   if lap == nil then return nil end
   return CarModel.tyreState(d.carBase, d.compoundSlot, lap, physicalSetup(d, nil))
@@ -2275,6 +2249,11 @@ app.absActiveOf = absActiveOf
 -- fromPending : calcul lancé à la fin de la découverte qu'il attendait (pas de nouvelle relance).
 local function startCompute(kind, fromPending)
   local spec = COMPUTE[kind]
+  local checking = app.setupWait()
+  if checking then
+    app.ui.message = checking
+    return
+  end
   -- découverte en cours : le calcul la suit (décision de Vincent du 20/10/2026)
   if app.discoveryState == 'running' and not app.inert then
     app.pendingComputes[kind] = true
@@ -2312,7 +2291,7 @@ local function startCompute(kind, fromPending)
     return
   end
   if kind == 'race' then
-    local why = raceBlocker()
+    local why = raceBlocker(true)
     if why then
       app.ui.message = 'Calcul course impossible : ' .. why .. '.'
       return
@@ -2321,6 +2300,7 @@ local function startCompute(kind, fromPending)
   Util.schedulerCancel(app.scheduler, kind)
   local budget = app.settings[spec.budgetKey]
   local q = { kind = kind, state = 'running', discovery = d, opt = Optimizer.newState({ budget = budget }), budget = budget }
+  q.inputs = app.calcInputs(kind)
   app[kind] = q
   log('INFO', kind, 'Calcul ' .. spec.label .. ' lancé (' .. budget .. ' évaluations)')
   Util.schedulerAdd(app.scheduler, kind, function(ctx)
@@ -2333,11 +2313,11 @@ local function startCompute(kind, fromPending)
     local settings = {}
     for key, value in pairs(app.settings) do settings[key] = value end
     -- course : nombre de tours saisi pour ce circuit (garde de course)
-    if kind == 'race' and Util.isFinite(app.raceLaps) then settings.raceLaps, settings.raceMinutes = app.raceLaps, 0 end
-    -- règles de course d'AdvancedIA en marche (1.5.12) : arrêts obligatoires, relais maximal ; DRS coupé par la règle
-    local rules = app.companionUsing and app.Companion.rules(app.companion) or nil
-    if kind == 'race' and rules then settings.ruleStops, settings.ruleMaxStintMin = rules.stops, rules.maxStintMin end
-    q.drsBlocked = app.companionUsing and app.Companion.drsAllowed(app.companion) == false or nil
+    if kind == 'race' then
+      settings.raceLaps, settings.raceMinutes = q.inputs.raceLaps, q.inputs.raceMinutes
+      settings.ruleStops, settings.ruleMaxStintMin = q.inputs.ruleStops, q.inputs.ruleMaxStintMin
+    end
+    q.drsBlocked = q.inputs.drsBlocked
     -- aides au pilotage (règle pluie, D16 amendé) : niveaux du fichier de setup du calcul, aides du jeu
     local file = d.setup and d.setup.file
     local aids = SetupSpace.aidsPlan(d.carBase.aids, {
@@ -2352,12 +2332,16 @@ local function startCompute(kind, fromPending)
       aids.ABS.assistNote = 'ABS coupé dans les aides du jeu : le niveau du setup ne s\'applique pas'
     end
     local absActive = absActiveOf(d)
+    local baseAbs = absActive
+    if baseAbs == nil then baseAbs = d.carBase.absPresent == true end
     -- vos retouches au stand (décision de Vincent du 22/10/2026) : jamais changées par le calcul ; un niveau d'aide refusé
     -- n'est plus proposé (jusqu'à « Libérer vos retouches »)
     local pins = app.pins[kind] or {}
     for _, section in ipairs({ 'ABS', 'TRACTION_CONTROL' }) do
       local aid = aids[section]
-      if pins['aid:' .. section] and aid and aid.to then
+      if d.space.locked[section] and aid then
+        aid.to, aid.assistNote, aid.note = nil, nil, d.space.locked[section]
+      elseif pins['aid:' .. section] and aid and aid.to then
         aid.to, aid.assistNote = nil, nil
         aid.note = 'niveau refusé : gardé (« Libérer vos retouches » pour le reproposer)'
       end
@@ -2372,7 +2356,11 @@ local function startCompute(kind, fromPending)
         end
       end
     end
-    if pins.TYRES and (settings.compoundChoice or -1) < 0 then
+    if d.space.locked.TYRES then
+      if not Util.isFinite(d.compoundIndex) then error('composé monté illisible', 0) end
+      settings.compoundChoice = d.compoundIndex
+      pinnedLabels[#pinnedLabels + 1] = 'composé de pneus'
+    elseif pins.TYRES and (settings.compoundChoice or -1) < 0 then
       settings.compoundChoice = Util.isFinite(pins.TYRES.value) and pins.TYRES.value or d.compoundIndex
       pinnedLabels[#pinnedLabels + 1] = 'composé de pneus'
     end
@@ -2414,7 +2402,8 @@ local function startCompute(kind, fromPending)
       base = d.carBase, space = d.space, track = d.trackModel, conditions = conditions,
       settings = settings, fuelPerLap = fuelPerLapNow, budget = budget,
       fuelNow = fuelNow,
-      compound = d.compoundSlot, compoundChoice = settings.compoundChoice, factorsByCompound = usableFactors(conditions.bucket),
+      compound = d.compoundSlot, compoundChoice = settings.compoundChoice,
+      factorsByCompound = usableFactors(conditions.bucket, conditions.roadTemp),
       race = kind == 'race' and raceMeasures(d, conditions.bucket) or nil, drs = d.drs and d.drs.enabled and not q.drsBlocked,
       tyres = tyreStateOf(d, conditions.bucket),
       absActive = absActive, ers = d.ers and d.ers.enabled, pinned = pinned,
@@ -2430,12 +2419,16 @@ local function startCompute(kind, fromPending)
     local problem = spec.prepare(args)
     local result, why = spec.run(problem, ctx, q.opt)
     if result == nil then error(why, 0) end
+    q.snapshot = app.Selection.snapshot(problem, baseAbs)
     result.aids = aids
     if q.qualiTyre and result.compound and result.compound.imposed then result.compound.rule = 'quali' end
     return result
   end, function(ok, result, cpuMs)
     if app[kind] ~= q then return end
-    if ok then
+    local stale = q.expired or app.Refine.drift(q.inputs, app.calcInputs(kind))
+    if stale then
+      q.state, q.expired, q.stale = 'cancelled', stale, stale
+    elseif ok then
       q.state, q.result, q.cpuMs, q.doneAt = 'done', result, cpuMs, app.now
       log('INFO', kind, 'Calcul ' .. spec.label .. ' terminé : ' .. Util.fmt(result.timeCurrent, 3) .. ' -> '
         .. Util.fmt(result.timeProposed, 3) .. ' s (' .. result.evaluations .. ' évaluations, '
@@ -2455,7 +2448,7 @@ end
 -- Un calcul propose-t-il un changement ? Réglages, gomme ou aides (audit C05 : la gomme seule compte).
 function app.proposalChanges(result)
   if result == nil then return false end
-  if #(result.changes or {}) > 0 then return true end
+  if #(result.changes or {}) > 0 or app.Refine.fuelChanged(result) then return true end
   if result.compound and result.compound.changed then return true end
   for _, e in pairs(result.aids or {}) do
     if e.to ~= nil and e.to ~= e.from then return true end
@@ -2466,9 +2459,17 @@ end
 local function proposalOf(kind)
   local q = app[kind]
   if q == nil or q.state ~= 'done' then return nil, 'aucun setup ' .. COMPUTE[kind].label .. ' calculé' end
+  local result = Ui.resultFor(q)
+  if not result then
+    local e = q.decision
+    return nil, q.expired or q.invalidConditions and 'Conditions modifiées. Relancez le calcul.'
+      or (e and (e.expired or e.selectionNote)) or 'Proposition indisponible. Relancez le calcul.'
+  end
+  local expired = app.expired(kind, q, true) or Optimizer.strategyBlocker(result)
+  if expired then return nil, expired end
   local d = q.discovery
-  local values, errors = SetupSpace.values(d.space, q.result.deltas, { fuel = true })
-  local compound = q.result.compound
+  local values, errors = SetupSpace.values(d.space, result.deltas, { fuel = true })
+  local compound = result.compound
   -- composé (D18) : [TYRES] VALUE=index, seulement s'il change (section absente : refus explicite)
   if compound and compound.changed then values.TYRES = compound.index end
   -- setup du jeu changé depuis le calcul : dit, sans refus (crans illisibles : rien à dire)
@@ -2492,21 +2493,27 @@ local function proposalOf(kind)
   if text == nil then
     return nil, table.concat(why or {}, ' ; ') .. (changed and (' (setup du jeu changé depuis le calcul : ' .. changed .. ')') or '')
   end
-  -- signature : crans du calcul et réglages proposés ; famille (vos temps)
-  local signature = signatureOf(d.setup.spinners, values, compound and compound.index or d.compoundIndex)
-  local family = signatureOf(d.setup.spinners, values, compound and compound.index or d.compoundIndex, K.familyIgnored)
-  -- aides au pilotage (règle pluie) : sections facultatives, ignorées si absentes du fichier (jamais un refus)
-  local aidValues = {}
-  for section, e in pairs(q.result.aids or {}) do
-    if e.to then aidValues[section] = e.to end
+  for section, e in pairs(result.aids or {}) do
+    if e.to ~= nil then values[section] = e.to end
   end
-  if next(aidValues) then text = SetupSpace.renderOptional(text, aidValues) end
-  return { q = q, d = d, text = text, baseText = base, signature = signature, family = family, originFamily = d.family,
+  if result.aids then text = SetupSpace.renderOptional(text, values) end
+  local parsed, problem = SetupSpace.verifyFile(d, text, values, compound and compound.index or d.compoundIndex)
+  if not parsed then return nil, problem end
+  local e = q.decision
+  if e then
+    local selected, whySelected = app.Refine.selection(e)
+    if not selected then return nil, whySelected end
+    if text ~= selected.text or (not selected.all and not (e.preview and e.preview.text == text and e.preview.result == result)) then
+      return nil, 'La sélection a changé. Vérifiez les réglages gardés.'
+    end
+  end
+  local signature, family = fileSignatures(d, parsed)
+  return { q = q, view = result, d = d, text = text, baseText = base, signature = signature, family = family, originFamily = d.family,
     changed = changed,
     bucket = q.conditions and q.conditions.bucket or 'sec',
-    known = { label = 'setup proposé (' .. COMPUTE[kind].label .. ')', predicted = q.result.timeProposed,
-      setup = physicalSetup(d, q.result.deltas, compound and compound.slot),
-      compoundIndex = compound and compound.index, factors = q.result.factorsUsed } }
+    known = { label = 'setup proposé (' .. COMPUTE[kind].label .. ')', predicted = result.timeProposed,
+      setup = physicalSetup(d, result.deltas, compound and compound.slot),
+      compoundIndex = compound and compound.index, factors = result.factorsUsed } }
 end
 
 -- Enregistrement (D8, D17, §12.3) : nouveau fichier nommé, construit à partir du setup du calcul (texte
@@ -2548,13 +2555,23 @@ local function saveResult(kind)
   local custom = customName(kind)
   local name = fileBase(kind, bucket) .. (custom ~= '' and '' or ('_' .. fileStamp()))
   local r = Exporter.writeNew(host, name, text)
-  -- texte écrit conservé : un chargement dans la voiture exige le fichier relu identique
-  local hash = Util.hashString(text)
-  if r.ok then
-    r.text = text
-    app.written[r.name] = hash; app.writtenGen = app.writtenGen + 1
-  end
   q.saved = r
+  if not r.ok then
+    app.saved[kind] = nil
+    local okC, copied = false, false
+    if not Exporter.replayBlocker(host) then okC, copied = host.clipboard(text) end
+    local folder = Exporter.targetFolder(host)
+    app.ui.message = 'Écriture impossible (' .. tostring(r.reason) .. ').'
+      .. ((okC and copied ~= false) and (' Contenu copié dans le presse-papiers : le coller dans un fichier ' .. name
+        .. '.ini' .. (folder and (' du dossier ' .. folder) or '') .. '.') or ' Copie dans le presse-papiers impossible.')
+    status(false, app.ui.message)
+    log('WARN', kind .. '_save', app.ui.message)
+    return 'failed'
+  end
+  local hash = Util.hashString(text)
+  r.text = text
+  app.written[r.name] = hash
+  app.writtenGen = app.writtenGen + 1
   -- setup proposé connu : ses tours serviront à la validation et à la calibration (§14.1) ; un autre
   -- setup proposé, ou une autre origine, rend caduque la validation du précédent
   if app.proposals[kind] ~= proposedSignature or app.proposalOrigins[kind] ~= d.signature
@@ -2566,45 +2583,38 @@ local function saveResult(kind)
   app.proposalOrigins[kind] = d.signature
   app.proposalBuckets[kind] = bucket
   -- dernier fichier enregistré, chargeable même après une nouvelle séance (résultats effacés)
-  app.saved[kind] = r.ok and { path = r.path, name = r.name, text = text, signature = proposedSignature, hash = hash,
-    bucket = bucket, origin = d.signature, carId = d.car and d.car.id } or nil
+  app.saved[kind] = { path = r.path, name = r.name, text = text, signature = proposedSignature, hash = hash,
+    inputs = q.inputs, conditions = q.conditions, bucket = bucket, origin = d.signature, carId = d.car and d.car.id }
   rememberSetup(proposedSignature, p.known)
-  if r.ok then
-    app.ui.message = 'Setup ' .. spec.label .. ' enregistré : ' .. r.path .. ' (relu et identique). Le setup actuel n\'est pas modifié.'
-      .. note
-    q.saveCount = (q.saveCount or 0) + 1
-    status(true, 'Enregistré : ' .. r.name .. (q.saveCount > 1 and (' (' .. q.saveCount .. ' fichiers pour ce calcul)') or '')
-      .. note)
-    log('INFO', kind .. '_save', app.ui.message)
-    local saved = { file = r.name, gain = (q.result.timeCurrent or 0) - (q.result.timeProposed or 0), time = q.result.timeProposed }
-    Store.put(app.store, storeKey('last', d, kind), saved, stamp())
-    app.lastSaved = app.lastSaved or {}
-    app.lastSaved[kind] = saved
-    -- même setup qu'une version de l'affinage ou que la référence en mémoire : le nouveau nom les suit
-    -- (« renommer » : nouveau fichier, l'ancien reste, D8)
-    local r2 = app.refine
-    if r2 and r2.kind == kind then
-      for _, e in ipairs(r2.history) do
-        if e.signature == proposedSignature then
-          e.file, e.path, e.text, e.hash, e.ownFile = r.name, r.path, text, hash, false
-        end
+  app.ui.message = 'Setup ' .. spec.label .. ' enregistré : ' .. r.path .. ' (relu et identique). Le setup actuel n\'est pas modifié.'
+    .. note
+  q.saveCount = (q.saveCount or 0) + 1
+  status(true, 'Enregistré : ' .. r.name .. (q.saveCount > 1 and (' (' .. q.saveCount .. ' fichiers pour ce calcul)') or '')
+    .. note)
+  log('INFO', kind .. '_save', app.ui.message)
+  local saved = { file = r.name, gain = (p.view.timeCurrent or 0) - (p.view.timeProposed or 0), time = p.view.timeProposed }
+  Store.put(app.store, storeKey('last', d, kind), saved, stamp())
+  app.lastSaved = app.lastSaved or {}
+  app.lastSaved[kind] = saved
+  -- Un enregistrement manuel peut renommer un contenu strictement identique et déverrouillé.
+  local m = app.memory[memoryGroup(kind) .. '|' .. bucket]
+  local r2 = app.refines[kind]
+  if r2 then
+    for _, e in ipairs(r2.history) do
+      local ref = e.group and app.memory[e.group .. '|' .. bucket]
+      if e.signature == proposedSignature and e.text == text and (e.status == nil or e.status == 'validée')
+          and not (ref and ref.locked) then
+        e.file, e.path, e.hash, e.ownFile = r.name, r.path, hash, false
+        if kind == 'quali' and e.status == 'validée' then validatedPut(r.name, hash, e.version, bucket) end
       end
     end
-    local m = app.memory[memoryGroup(kind) .. '|' .. bucket]
-    if m and m.signature == proposedSignature then
-      m.file, m.path, m.text, m.hash = r.name, r.path, text, hash
-      memoryPut(m)
-    end
-    return 'saved'
   end
-  local okC, copied = Util.call(Util.get(host.ac, 'setClipboardText'), text)
-  local folder = Exporter.targetFolder(host)
-  app.ui.message = 'Écriture impossible (' .. tostring(r.reason) .. ').'
-    .. ((okC and copied ~= false) and (' Contenu copié dans le presse-papiers : le coller dans un fichier ' .. name
-      .. '.ini' .. (folder and (' du dossier ' .. folder) or '') .. '.') or ' Copie dans le presse-papiers impossible.')
-  status(false, app.ui.message)
-  log('WARN', kind .. '_save', app.ui.message)
-  return 'failed'
+  if m and not m.locked and m.signature == proposedSignature and m.text == text then
+    m.file, m.path, m.hash = r.name, r.path, hash
+    memoryPut(m)
+    app.commitMemory(m)
+  end
+  return 'saved'
 end
 
 -- Chargement d'un setup enregistré dans la voiture (D8 amendé le 20/10/2026, décision de Vincent) :
@@ -2647,23 +2657,7 @@ end
 
 app.loadBlocker = loadBlocker
 
--- Valeurs (VALUE) de chaque section d'un setup au format d'AC, hors [CAR] et [__EXT_PATCH] :
--- carburant et composé compris.
--- Les alias de CSP (INTERNAL_GEAR_n, FINAL_RATIO) sont rangés sous le nom du cran (GEAR_n, FINAL_GEAR_RATIO) : retouches,
--- signatures et comparaisons cherchent les noms des crans (relecture du 14/11/2026).
-local function setupValues(text)
-  local ini = Util.parseIni(text)
-  local out = {}
-  for name, section in pairs(ini.sections) do
-    if name ~= 'CAR' and name ~= '__EXT_PATCH' and section.VALUE ~= nil then
-      -- INTERNAL_GEAR_(n+1) du fichier = GEAR_n (audit du 14/11/2026)
-      local gear = tonumber(name:match('^INTERNAL_GEAR_(%d+)$'))
-      local key = (gear and gear >= 2 and ('GEAR_' .. (gear - 1))) or (name == 'FINAL_RATIO' and 'FINAL_GEAR_RATIO') or name
-      if key == name or ini.sections[key] == nil then out[key] = Util.parseNumber(section.VALUE) or section.VALUE end
-    end
-  end
-  return out
-end
+local setupValues = Identity.values
 
 -- Dossier des setups de la voiture et du circuit, lu au plus une fois par image (relecture du 02/11/2026 : huit lectures
 -- par image, trois appels CSP chacune, onglet COURSE ouvert).
@@ -2685,44 +2679,30 @@ local function carStopped()
   return pitState().stopped
 end
 
--- Setups de qualification de SetupLab du dossier de la voiture et du circuit (v1, v2, v3…, essais et noms avec meilleur
--- tour compris) : nom, version, famille (valeurs des crans, carburant et répartition de freinage exclus). Un fichier
--- réenregistré depuis le menu d'AC (même nom, fichier .sp à côté) reste reconnu par ses valeurs. Relus voiture arrêtée,
--- une fois par découverte et après chaque écriture de SetupLab : les noms d'abord (les K.raceQualiFilesMax plus récents),
--- puis K.raceQualiReadsPerFrame fichiers par image, les plus récents en premier ; en roulant, et pendant une découverte,
--- la liste d'avant (même dossier) reste servie (relecture du 02/11/2026).
+-- Fichiers explicitement validés pour cette voiture, ce tracé et cet état de piste.
+-- Lecture étalée au stand. Le clic de départ contrôle à nouveau le fichier et la voiture.
 local function qualiFiles()
   local d = app.discovery
   local s = app.qualiScan
-  if d == nil then return (s and s.list) or {} end
+  local bucket = app.wet.state
+  if d == nil then return (s and s.bucket == bucket and s.list) or {} end
   if not (d.setup and type(d.setup.spinners) == 'table' and #d.setup.spinners > 0) then return {} end
+  -- Une liste sans aucun candidat ne requiert aucun accès au dossier tant qu'elle est à jour.
+  if s and s.done and s.known == 0 and s.discovery == d and s.bucket == bucket and s.generation == writtenKey()
+    and app.now >= s.at and app.now - s.at < K.memoryRecheck then return s.list end
   local folder = folderNow()
   if folder == nil then return {} end
-  if s == nil or s.folder ~= folder then
-    s = { folder = folder, list = {}, known = 0 }
+  if s == nil or s.folder ~= folder or s.bucket ~= bucket then
+    s = { folder = folder, bucket = bucket, list = {}, known = 0 }
     app.qualiScan = s
   end
   local generation = writtenKey()
-  if s.done and s.discovery == d and s.generation == generation then return s.list end
+  if s.done and s.discovery == d and s.generation == generation
+    and app.now >= s.at and app.now - s.at < K.memoryRecheck then return s.list end
   if not carStopped() then return s.list end
   local scan = s.scan
   if not (scan and scan.discovery == d and scan.generation == generation) then
-    local candidates = {}
-    local names = Util.listOf(Util.call(Util.get(host.io, 'scanDir'), folder, '*.ini'))
-    if names then
-      for i = 1, math.min(#names, K.scanMaxFiles) do
-        local name = names[i]
-        local version, trial = Util.versionInWords(name, Config.fileWords, 'quali'), false
-        for _, w in pairs(Config.fileWords) do
-          trial = trial or tostring(name):find('_' .. w.trial .. '%.ini$') ~= nil
-        end
-        if version then candidates[#candidates + 1] = { file = tostring(name), version = version, trial = trial } end
-      end
-    end
-    table.sort(candidates, function(x, y)
-      if x.version ~= y.version then return x.version > y.version end
-      return x.file < y.file
-    end)
+    local candidates = app.Files.qualifications(app.memory, validatedEntries(d), bucket, Config.fileWords)
     for i = #candidates, K.raceQualiFilesMax + 1, -1 do candidates[i] = nil end
     scan = { discovery = d, generation = generation, names = candidates, i = 1, list = {} }
     s.scan, s.known = scan, #candidates
@@ -2735,8 +2715,9 @@ local function qualiFiles()
       scan.i, reads = scan.i + 1, reads + 1
       local okL, text = Util.call(Util.get(host.io, 'load'), folder .. '/' .. f.file)
       -- audit F03 (CO05) : un fichier vide ou incomplet n'est pas un setup de qualification
-      if okL and type(text) == 'string' and #text <= K.maxTextBytes and app.setupProblem(text, d) == nil then
-        scan.list[#scan.list + 1] = { file = f.file, version = f.version, trial = f.trial, hash = Util.hashString(text),
+      if okL and type(text) == 'string' and #text <= K.maxTextBytes and Util.hashString(text) == f.hash
+          and app.setupProblem(text, d) == nil then
+        scan.list[#scan.list + 1] = { file = f.file, version = f.version, hash = f.hash, bucket = bucket, text = text,
           family = select(2, fileSignatures(d, setupValues(text))) }
       end
     end
@@ -2748,7 +2729,7 @@ local function qualiFiles()
     return x.file < y.file
   end)
   if scan.i > #scan.names then
-    s.list, s.discovery, s.generation, s.done, s.scan = list, d, generation, true, nil
+    s.list, s.discovery, s.generation, s.done, s.scan, s.at = list, d, generation, true, nil, app.now
   end
   return list
 end
@@ -2770,11 +2751,12 @@ local function inCarFamily()
   local known = c and c.discovery == d
   if known and math.abs(app.now - c.at) < K.inCarFamilyEvery then return c.family end
   local family = known and c.family or d.family
-  if carStopped() then
-    local _, live = liveSignature()
+  local stopped = carStopped()
+  if stopped then
+    local _, live = liveSignature(true)
     family = live or family
   end
-  app.inCar = { discovery = d, at = app.now, family = family }
+  app.inCar = { discovery = d, at = app.now, family = family, stopped = stopped }
   return family
 end
 app.inCarFamily = inCarFamily
@@ -2816,60 +2798,42 @@ app.raceSetupWatch = function()
 end
 
 -- Setup de qualification de SetupLab monté dans la voiture (reconnu par ses valeurs), ou nil.
-local function qualiInCar()
+local function qualiInCar(verify)
+  local reference = raceReference()
+  local files = not reference and qualiFiles()
+  if files and #files == 0 then return nil end
   local family = inCarFamily()
-  if family == nil then return nil end
-  for _, f in ipairs(qualiFiles()) do
-    if f.family == family then return f end
+  if not family then return nil end
+  local live = verify and app.currentSetupText() or nil
+  local cache = not verify and app.inCar
+  local function matches(f)
+    if not f or f.family ~= family or f.bucket ~= app.wet.state then return false end
+    if not verify then
+      if not (cache and cache.stopped) then return true end
+      -- Deux versions peuvent avoir la même famille avec des aides ou des quantités d'essence différentes.
+      -- Au stand, la mention « dans la voiture » suit la dernière lecture complète.
+      if not cache.matches then
+        cache.matches = {}
+        cache.values = app.Loader.legal(host) and app.Loader.observe(host, app.currentSetupText()) or nil
+      end
+      if not (cache.values and f.text) then return false end
+      if cache.matches[f.text] == nil then cache.matches[f.text] = Identity.equal(cache.values, Identity.parse(f.text)) end
+      return cache.matches[f.text]
+    end
+    local path, text = Exporter.ownFile(host, f.file, f.hash)
+    return path and text == f.text and app.Loader.ready(host, live, text)
   end
+  -- Une référence déjà relue reste utilisable en piste sans lancer de balayage du dossier.
+  if matches(reference) then return reference end
+  for _, f in ipairs(files or qualiFiles()) do if f ~= reference and matches(f) then return f end end
   return nil
 end
 app.qualiInCar = qualiInCar
 
--- Le setup en cours a-t-il toutes les valeurs du fichier ? Renvoie vrai, ou faux et la première section
--- différente (nil si le setup en cours est illisible).
--- Aides au pilotage : le jeu peut les remplacer, elles ne prouvent rien (règle pluie) ni ne distinguent deux setups.
-local SAME_IGNORED = { ABS = true, TRACTION_CONTROL = true }
-
--- Contrôle de structure d'un fichier de setup (audit F03 du 21/12/2026), le même pour la reprise d'une référence, les
--- setups de qualification relus pour la course et le dernier contrôle avant chargement : au moins un réglage, valeurs
--- numériques finies, et chaque réglage de la voiture présent (hors carburant, répartition de freinage et aides). Renvoie
--- nil si le fichier est utilisable, sinon la raison.
+-- Même lecteur à l'import, à la validation, à la restauration et au dernier contrôle avant chargement.
 function app.setupProblem(text, d)
-  if type(text) ~= 'string' then return 'fichier illisible' end
-  local values = setupValues(text)
-  if next(values) == nil then return 'aucun réglage dans le fichier' end
-  for name, v in pairs(values) do
-    if type(v) == 'number' and not Util.isFinite(v) then return 'valeur invalide (' .. name .. ')' end
-  end
-  d = d or app.discovery
-  local spinners = d and d.setup and d.setup.spinners
-  if type(spinners) ~= 'table' then return nil end
-  local missing = {}
-  for _, sp in ipairs(spinners) do
-    if values[sp.name] == nil and not K.familyIgnored[sp.name] and not SAME_IGNORED[sp.name] then
-      missing[#missing + 1] = sp.name
-    end
-  end
-  if #missing == 0 then return nil end
-  return 'réglages absents pour cette voiture : ' .. table.concat(missing, ', ', 1, math.min(#missing, 4))
-    .. (#missing > 4 and ('… (' .. #missing .. ')') or '')
-end
-
-local function liveHasValues(target)
-  if next(target) == nil then return false, nil end
-  local text = app.currentSetupText()
-  if text == nil then return false, nil end
-  local live = setupValues(text)
-  for name, value in pairs(target) do
-    local other = live[name]
-    if not SAME_IGNORED[name] then
-      local same = value == other or (type(value) == 'number' and type(other) == 'number'
-        and math.abs(value - other) <= K.setupValueTol)
-      if not same then return false, name end
-    end
-  end
-  return true
+  local why = Identity.check(text, d or app.discovery)
+  return why
 end
 
 -- ---------------------------------------------------------------------------
@@ -2878,7 +2842,7 @@ end
 -- temps réel qui a été effectué avec ce setup », qualification seulement). Seuls des fichiers que SetupLab a
 -- écrits, prouvés par leur nom et l'empreinte de leur contenu, intacts : jamais vos fichiers, jamais un fichier
 -- gardé (référence de la mémoire, figée ou non, versions validées, setup à charger). Corbeille de Windows
--- (io.recycle ; avant CSP 0.3, suppression définitive) et renommage (io.move, jamais d'écrasement) : un fichier
+-- (io.recycle à partir de CSP 0.3) et renommage (io.move, jamais d'écrasement) : un fichier
 -- par image, voiture arrêtée, aucun chargement en cours (jamais d'à-coup en roulant).
 -- ---------------------------------------------------------------------------
 
@@ -2897,8 +2861,7 @@ local function keptFiles(kindFilter)
   for _, m in pairs(app.memory) do
     if not m.problem then add(m, m.group == 'course' and 'race' or 'quali') end
   end
-  local r = app.refine
-  if r then
+  for _, r in pairs(app.refines) do
     for _, e in ipairs(r.history) do
       if e.version and e.status == 'validée' then
         add(e, r.kind)
@@ -2916,48 +2879,17 @@ local function isKept(name)
   return false
 end
 
--- Deux setups identiques, hors réglages changés en roulant (carburant, répartition de freinage) et aides (le jeu
--- peut les remplacer, SAME_IGNORED). strict : toutes les valeurs, carburant, répartition et aides compris (audit F01 du
--- 21/12/2026, décision de Vincent : « Recommencer » remet exactement le setup d'avant l'essai ; une copie de sauvegarde
--- n'est sautée que si le fichier gardé a toutes les valeurs de la voiture).
-local function sameSetup(a, b, strict)
-  for name, value in pairs(a) do
-    if strict or not (K.familyIgnored[name] or SAME_IGNORED[name]) then
-      local other = b[name]
-      if type(value) == 'number' and type(other) == 'number' then
-        if math.abs(value - other) > K.setupValueTol then return false end
-      elseif value ~= other then
-        return false
-      end
-    end
-  end
-  for name in pairs(b) do
-    if (strict or not (K.familyIgnored[name] or SAME_IGNORED[name])) and a[name] == nil then return false end
-  end
-  return true
-end
-
--- Le setup en cours est-il déjà un fichier gardé de SetupLab, intact sur le disque ? Son nom, ou nil : une copie
--- de sauvegarde n'apporterait rien (réponse de Vincent : copie « seulement si utile »).
-local function liveKeptFile()
-  local text = app.currentSetupText()
-  if text == nil then return nil end
-  local folder = Exporter.targetFolder(host)
-  if folder == nil then return nil end
-  local live = setupValues(text)
-  for _, f in ipairs(keptFiles()) do
-    if sameSetup(live, setupValues(f.text), true) then
-      local okL, back = Util.call(Util.get(host.io, 'load'), folder .. '/' .. f.name)
-      if okL and back == f.text then return f.name end
-    end
-  end
-  return nil
-end
+-- Les données de télémétrie peuvent être regroupées par famille. Les fichiers restent comparés intégralement.
 
 local function queueFileOp(op)
+  if op.op == 'corbeille' and not Exporter.hasBin(host) then
+    app.filesNote = 'Rangement désactivé sur cette version de CSP. Les fichiers restent en place.'
+    return
+  end
   -- audit F05 : chaque rangement garde le dossier (voiture et circuit) où il a été décidé ; vérifié au moment d'agir
   op.folder = op.folder or Exporter.targetFolder(host)
-  if op.folder == nil then return end
+  op.context = app.contextKey
+  if op.folder == nil or op.context == nil then return end
   for _, o in ipairs(app.fileOps) do
     if o.op == op.op and o.name == op.name and o.folder == op.folder then
       if op.time and (o.time == nil or op.time < o.time) then o.time = op.time end
@@ -2970,34 +2902,22 @@ end
 -- Validation : les copies « Avant chargement » de ce lancement identiques à un fichier gardé partent à la
 -- Corbeille ; une copie qui contient autre chose (vos retouches non enregistrées) reste.
 local function queueBackupCleanup()
-  local kept = keptFiles()
-  for _, f in ipairs(kept) do f.values = setupValues(f.text) end
-  for _, b in ipairs(app.backups) do
-    if not b.queued then
-      for _, f in ipairs(kept) do
-        if f.name ~= b.name and sameSetup(b.values, f.values) then
-          b.queued = true
-          queueFileOp({ op = 'corbeille', name = b.name, hash = b.hash, dupOf = f.name, why = 'copie identique à ' .. f.name })
-          break
-        end
-      end
-    end
-  end
+  app.Files.queueDuplicates(app, Exporter.targetFolder(host), keptFiles(), queueFileOp)
 end
 
 -- Meilleur tour réel dans le nom des fichiers gardés de tour rapide de la même famille de setup et du même état
 -- de piste, quand il bat le temps déjà dans le nom (renommés voiture arrêtée).
 -- Temps d'AC (09/11/2026) : le meilleur tour compté par AC avec ce setup, comme « votre meilleur » à l'écran.
 local function queueBestRename(lap)
-  if not (lap and lap.acValid and lap.family) then return end
+  if not (app.Memory.comparable(lap) and lap.acValid and lap.family) then return end
   local f = app.recorder.laps.family[Recorder.bestKey(lap.family, lap.bucket)]
-  local best = f and minTime(f.acBest, f.best)
+  local best = f and minTime(app.Memory.best(f), f.best)
   if not (Util.isFinite(best) and best > 0) then return end
   for _, k in ipairs(keptFiles('quali')) do
     if k.family == lap.family and (k.bucket or 'sec') == lap.bucket then
       local named = Util.lapFromFileName(k.name)
       if named == nil or best < named - K.lapTimeEps then
-        queueFileOp({ op = 'nom', name = k.name, hash = k.hash, time = best })
+        queueFileOp({ op = 'nom', name = k.name, hash = k.hash, time = best, expected = k.text })
       end
     end
   end
@@ -3005,16 +2925,20 @@ end
 app.queueBestRename, app.queueFileOp, app.setupValues = queueBestRename, queueFileOp, setupValues
 
 -- Un fichier parti à la Corbeille : plus rien ne le désigne.
+function app.forgetValidation(name, hash)
+  for _, v in ipairs(validatedEntries()) do
+    if v.file == name and (hash == nil or v.hash == hash) then Store.remove(app.store, v.key) end
+  end
+  app.qualiScan = nil
+end
+
 local function forgetFile(name)
   app.written[name] = nil; app.writtenGen = app.writtenGen + 1
-  for _, v in ipairs(validatedEntries()) do
-    if v.file == name then Store.remove(app.store, v.key) end
-  end
+  app.forgetValidation(name)
   for i = #app.backups, 1, -1 do
     if app.backups[i].name == name then table.remove(app.backups, i) end
   end
-  local r = app.refine
-  if r then
+  for _, r in pairs(app.refines) do
     for _, e in ipairs(r.history) do
       if e.file == name then e.file, e.path = nil, nil end
     end
@@ -3035,13 +2959,14 @@ end
 local function followRename(old, new, path)
   app.written[new], app.written[old] = app.written[old], nil; app.writtenGen = app.writtenGen + 1
   for _, v in ipairs(validatedEntries()) do
-    if v.file == old then Store.put(app.store, v.key, { file = new, hash = v.hash, version = v.version }, stamp()) end
+    if v.file == old then
+      Store.put(app.store, v.key, { file = new, hash = v.hash, version = v.version, wet = v.wet }, stamp())
+    end
   end
   local function move(rec)
     if rec and rec.file == old then rec.file, rec.path = new, path end
   end
-  local r = app.refine
-  if r then
+  for _, r in pairs(app.refines) do
     for _, e in ipairs(r.history) do
       move(e)
       move(e.replaced)
@@ -3077,36 +3002,38 @@ local function followRename(old, new, path)
 end
 
 local function runFileOp(op)
-  if op.folder == nil or op.folder ~= Exporter.targetFolder(host) then
+  if op.context ~= app.contextKey or op.folder == nil or op.folder ~= Exporter.targetFolder(host) then
     log('INFO', 'files', tostring(op.name) .. ' : rangement abandonné (autre voiture ou autre circuit).')
     return
   end
-  -- garde revérifiée au moment d'agir : un fichier devenu gardé (ou à charger) ne part pas ; une copie ne part
-  -- que si le fichier qu'elle double est toujours gardé ; seul un fichier gardé est renommé
+  for _, m in pairs(app.memory) do
+    if m.locked and m.file and m.file:lower() == op.name:lower() then return end
+  end
+  -- Dernier contrôle des références et des copies juste avant l'opération.
   if op.op == 'corbeille' then
     -- seulement un fichier écrit par SetupLab pendant ce lancement (version, copie de sauvegarde), même empreinte
+    local backup = app.Files.isBackup(app, op.folder, op.name, op.hash)
     local own = app.written[op.name] ~= nil and app.written[op.name] == op.hash
-    for _, b in ipairs(app.backups) do own = own or (b.name == op.name and b.hash == op.hash) end
-    local target = false
-    for _, saved in pairs(app.saved) do target = target or saved.name == op.name end
-    if not own or target or isKept(op.name) or (op.dupOf and not isKept(op.dupOf)) then return end
-    -- audit F01 : le fichier gardé que la copie double est relu intact avant que la copie parte
-    if op.dupOf then
-      local folder = Exporter.targetFolder(host)
-      local okD, dup = Util.call(Util.get(host.io, 'load'), folder and (folder .. '/' .. op.dupOf))
-      if not (okD and type(dup) == 'string' and Util.hashString(dup) == app.written[op.dupOf]) then return end
+    if op.dupOf and not backup or not op.dupOf and (backup or not own) then return end
+    for _, saved in pairs(app.saved) do if saved.name == op.name then return end end
+    if isKept(op.name) then return end
+    if backup then
+      if not isKept(op.dupOf) or op.dupOf:lower() == op.name:lower() then return end
+      local path, dup = Exporter.ownFile(host, op.dupOf, app.written[op.dupOf])
+      if not path or dup ~= backup.text or app.setupProblem(dup) then return end
     end
-    local w = Exporter.recycleOwn(host, op.name, op.hash)
+    local w = Exporter.recycleOwn(host, op.name, op.hash, backup and backup.text or op.expected, op.dupOf)
     if not w.ok then
       log('INFO', 'files', op.name .. ' laissé tel quel : ' .. tostring(w.reason) .. '.')
       return
     end
+    if op.loadedTrial then op.loadedTrial.recycled = true end
     forgetFile(op.name)
     app.filesNote = 'Rangé : ' .. op.name .. ' à la Corbeille (' .. tostring(op.why) .. ').'
   else
     local base = isKept(op.name) and Util.withLapTime(op.name, op.time)
     if not base then return end
-    local w = Exporter.renameOwn(host, op.name, op.hash, base)
+    local w = Exporter.renameOwn(host, op.name, op.hash, base, op.expected)
     if not w.ok then
       log('INFO', 'files', op.name .. ' non renommé : ' .. tostring(w.reason) .. '.')
       return
@@ -3147,7 +3074,7 @@ local function refreshMemory(mode)
         local e = key and app.store.entries[key]
         local path = e and e.file and e.hash and (folder .. '/' .. e.file)
         local cached = path and app.memoryFiles[path]
-        if path and not (cached and cached.hash == e.hash and app.now - cached.at < K.memoryRecheck)
+        if path and not (cached and cached.hash == e.hash and app.now >= cached.at and app.now - cached.at < K.memoryRecheck)
             and not (app.memoryTried and app.memoryTried[path]) then
           if quota > 0 then
             quota = quota - 1
@@ -3189,11 +3116,12 @@ local function refreshMemory(mode)
         local path = folder and (folder .. '/' .. e.file)
         local cached = path and app.memoryFiles[path]
         local ok, text = false, nil
-        if cached and cached.hash == e.hash and app.now - cached.at < K.memoryRecheck then
+        local recent = cached and cached.hash == e.hash and app.now >= cached.at and app.now - cached.at < K.memoryRecheck
+        if recent then
           ok, text = true, cached.text
         elseif path then
           ok, text = Util.call(Util.get(host.io, 'load'), path)
-          if not (ok and type(text) == 'string') then
+          if not m.locked and not (ok and type(text) == 'string') then
             local renamed, renamedText = findRenamed(folder, e.file, e.hash)
             if renamed then
               log('INFO', 'memory', 'Fichier de la mémoire retrouvé sous son nouveau nom : ' .. renamed)
@@ -3204,7 +3132,8 @@ local function refreshMemory(mode)
         end
         local h = (ok and type(text) == 'string') and Util.hashString(text) or nil
         -- réenregistré depuis le menu d'AC aux mêmes réglages (2.0.3) : même référence, nouvelle empreinte gardée
-        if h and h ~= e.hash and e.vhash and app.valuesHash(text) == e.vhash then
+        if h and not m.locked and h ~= e.hash and e.vhash and not app.setupProblem(text, d)
+            and app.valuesHash(text) == e.vhash then
           log('INFO', 'memory', 'Fichier de la mémoire réenregistré aux mêmes réglages : ' .. tostring(e.file))
           e.hash, m.hash, m.adopted = h, h, true
         end
@@ -3217,9 +3146,11 @@ local function refreshMemory(mode)
           -- l'étape Départ, qui propose de la reprendre telle qu'elle est (app.adoptMemory)
           m.problem = 'fichier modifié depuis sa validation'
           m.modified = { path = path, text = text, hash = h }
+        elseif app.setupProblem(text, d) then
+          m.problem = app.setupProblem(text, d)
         elseif cached and cached.text == text then
           -- audit P03 (PF02) : relu et identique : la date du cache repart (pas une relecture par appel après l'échéance)
-          cached.at = app.now
+          if not recent then cached.at = app.now end
           m.path, m.text, m.signature, m.family = path, text, cached.signature, cached.family
           if app.written[e.file] ~= e.hash then app.written[e.file] = e.hash; app.writtenGen = app.writtenGen + 1 end
         else
@@ -3250,21 +3181,25 @@ app.refreshMemory = refreshMemory
 
 -- Empreinte des seules valeurs des réglages d'un setup (2.0.3) : sections et valeurs triées, en-tête et ordre ignorés.
 function app.valuesHash(text)
-  local values, keys = setupValues(text), {}
-  for k in pairs(values) do keys[#keys + 1] = k end
-  table.sort(keys)
-  local parts = {}
-  for i, k in ipairs(keys) do parts[i] = k .. '=' .. tostring(values[k]) end
-  return Util.hashString(table.concat(parts, '\n'))
+  local d = app.discovery or app.lastDiscovery
+  return Identity.valuesHash(text, d and d.car and d.car.id)
 end
 
 -- Référence modifiée depuis sa validation, reprise telle qu'elle est (avis de Vincent du 28/11/2026, choix « Dire +
 -- reprendre quand même ») : son contenu actuel devient la référence. Renvoie true si elle est reprise.
-function app.adoptMemory(kind)
+function app.adoptMemory(kind, unlock)
   local m = app.memory[memoryGroup(kind) .. '|' .. app.wet.state]
   if not (m and m.modified) and kind ~= 'race' then m = app.memory['essai|' .. app.wet.state] end
   local mod = m and m.modified
   if not mod then return false end
+  if m.locked and m ~= unlock then
+    app.ui.message = 'Référence figée. Déverrouillez-la pour remplacer ses réglages.'
+    return false
+  end
+  if not Exporter.intact(host, { file = m.file, path = mod.path, text = mod.text, hash = mod.hash }) then
+    app.ui.message = 'Fichier modifié. Actualisez la mémoire du circuit.'
+    return false
+  end
   -- audit F03 (CO03) : un fichier vidé ou incomplet n'est pas repris ; la référence reste signalée
   local problem = app.setupProblem(mod.text)
   if problem then
@@ -3272,7 +3207,7 @@ function app.adoptMemory(kind)
     log('WARN', 'memory', app.ui.message)
     return false
   end
-  m.path, m.text, m.hash, m.problem, m.modified = mod.path, mod.text, mod.hash, nil, nil
+  m.path, m.text, m.hash, m.problem, m.modified, m.locked = mod.path, mod.text, mod.hash, nil, nil, false
   m.signature, m.family = fileSignatures(app.discovery, setupValues(mod.text))
   -- audit C03 (CO02) : d'autres réglages, d'autres mesures : meilleur tour, moyenne, gain et temps simulé de l'ancien
   -- contenu ne la suivent pas, ni le temps écrit dans son nom ; ses prochains tours les refont
@@ -3294,21 +3229,12 @@ local function setLoadTarget(kind, rec)
   end
   local d = app.discovery or app.lastDiscovery
   app.saved[kind] = { path = rec.path, name = rec.file, text = rec.text, signature = rec.signature, hash = rec.hash,
+    inputs = rec.inputs, conditions = rec.conditions,
     bucket = rec.bucket, origin = rec.origin, carId = rec.carId or (d and d.car and d.car.id) }
   app.proposals[kind], app.proposalOrigins[kind], app.proposalBuckets[kind] = rec.signature, rec.origin, rec.bucket
 end
 
--- Le setup de la voiture est-il, sans retouche, le dernier que SetupLab y a mis ? Son nom, ou nil : une copie de
--- sauvegarde n'apporterait rien (1.5.3 : un essai remplacé ou abandonné ne laisse pas de copie « Avant chargement »).
-local function liveLastLoaded()
-  local kind = app.lastLoadKind
-  local loaded = kind and app.loaded[kind]
-  if not (loaded and loaded.values) then return nil end
-  local text = app.currentSetupText()
-  if text == nil then return nil end
-  if sameSetup(setupValues(text), loaded.values, true) then return loaded.name end
-  return nil
-end
+-- Un ancien chargement n'autorise à sauter la sauvegarde que si son fichier existe encore, intact.
 
 -- Fichier écrit par SetupLab, intact, en enregistrement chargeable (setup d'avant un essai), ou nil (absent, modifié, à la
 -- Corbeille).
@@ -3328,7 +3254,10 @@ end
 local function requestLoad(kind, where)
   local saved = app.saved[kind]
   -- loadBlocker : rien à charger, ou constat du chargement précédent en cours (le double clic ne recharge rien)
-  local why = loadBlocker(kind) or Exporter.loadBlocker(host, saved.path, saved.text, app.written)
+  local session = Datasource.readContext(host).conditionsKey
+  local preset = kind == 'race' and Exporter.pitPreset(host)
+  local why = loadBlocker(kind) or (not session and 'séance inconnue') or app.expired(kind, saved, true)
+    or Exporter.loadBlocker(host, saved.path, saved.text, app.written)
     or app.setupProblem(saved.text)
   if why then
     app.ui.message = 'Chargement impossible : ' .. why .. '.'
@@ -3351,29 +3280,20 @@ local function requestLoad(kind, where)
   app.loadNote = nil
   app.loadWhere = where or 'result'
   local target = setupValues(saved.text)
-  -- état d'avant l'appel : un setup déjà identique au fichier ne prouve rien (constat non concluant) ; niveaux d'aide
-  -- compris : un chargement qui ne change qu'eux (pluie, niveau refusé) est un vrai chargement
-  local already = liveHasValues(target)
-  if already then
-    local liveText = app.currentSetupText()
-    local live = liveText and setupValues(liveText) or nil
-    for section in pairs(SAME_IGNORED) do
-      if live and target[section] ~= nil and live[section] ~= nil and target[section] ~= live[section] then already = false end
-    end
+  local prior, problem = app.observedSetup()
+  if problem then
+    app.ui.message = 'Chargement annulé : copie de sauvegarde du setup en cours impossible (' .. problem .. ').'
+    app.loadNote = { kind = kind, text = app.ui.message }
+    return
   end
-  -- copie de sauvegarde du setup en cours (nouveau fichier, relu) : le chargement reste réversible ; inutile
-  -- quand la voiture roule avec un fichier gardé de SetupLab, intact (réponse de Vincent du 22/10/2026), ou avec le
-  -- dernier setup que SetupLab y a mis, sans retouche
-  local kept = liveKeptFile()
-  local last = kept == nil and liveLastLoaded() or nil
-  local backupNote, backupRec
-  if kept or last then
-    backupNote = kept and ('setup précédent déjà enregistré : ' .. kept) or ('setup précédent mis par SetupLab : ' .. last)
+  local already = app.Loader.ready(host, prior, saved.text)
+  local backupRec, kept = app.Files.recoverable(app, prior, keptFiles(), ownRecord)
+  local backupNote
+  if backupRec then
+    backupNote = (kept and 'setup précédent déjà enregistré : ' or 'setup précédent mis par SetupLab : ') .. backupRec.file
     app.backupsSkipped = (app.backupsSkipped or 0) + 1
-    backupRec = ownRecord(kept or last)
   else
-    local backup = Exporter.saveCopy(host, app.context and app.context.systemTime or 0, fileWords().backup, fileStamp(),
-      app.currentSetupText())
+    local backup = Exporter.saveCopy(host, app.context and app.context.systemTime or 0, fileWords().backup, fileStamp(), prior)
     app.writeTest = backup
     if not backup.ok then
       app.ui.message = 'Chargement annulé : copie de sauvegarde du setup en cours impossible (' .. tostring(backup.reason) .. ').'
@@ -3381,13 +3301,17 @@ local function requestLoad(kind, where)
       refreshCaps()
       return
     end
-    if #app.backups >= K.backupsMax then table.remove(app.backups, 1) end
-    app.backups[#app.backups + 1] = { name = backup.name, hash = Util.hashString(backup.text), values = setupValues(backup.text) }
+    backupRec = app.Files.backup(app, backup)
     backupNote = 'setup précédent sauvegardé : ' .. backup.name
-    backupRec = { file = backup.name, path = backup.path, text = backup.text, hash = Util.hashString(backup.text),
-      signature = 'avant:' .. backup.name }
   end
-  local r = Exporter.loadIntoCar(host, saved.path, saved.text, app.written)
+  local r = Exporter.loadIntoCar(host, saved.path, saved.text, app.written, function()
+    local path, content = Exporter.ownFile(host, backupRec.file, backupRec.hash)
+    if not path or content ~= prior or app.currentSetupText() ~= prior then return 'copie de sauvegarde non confirmée' end
+    local ok, problem = app.Loader.observe(host, prior)
+    if not ok then return problem end
+    return loadBlocker(kind) or Exporter.replayBlocker(host)
+      or (Datasource.readContext(host).conditionsKey ~= session and 'nouvelle séance' or nil)
+  end)
   if not r.ok then
     -- issue de ac.loadSetup (capacité) seulement si la fonction a été appelée
     if r.called then app.loadTest = { ok = false, kind = kind, path = saved.path, reason = r.reason } end
@@ -3397,7 +3321,8 @@ local function requestLoad(kind, where)
     refreshCaps()
     return
   end
-  app.loadCheck = { kind = kind, path = saved.path, target = target, already = already,
+  app.loadCheck = { kind = kind, path = saved.path, target = target, already = already, saved = saved,
+    session = session, preset = preset,
     deadline = app.now + K.loadVerifySeconds, backup = backupNote, backupFile = backupRec }
   app.ui.message = 'Chargement demandé : vérification du setup en cours…'
   log('INFO', 'load', 'ac.loadSetup accepté : ' .. saved.path .. ' ; ' .. backupNote)
@@ -3425,7 +3350,8 @@ local function adoptMenuLoad(d)
         live = setupValues(text)
       end
       local values = setupValues(f.text)
-      if sameSetup(live, values) then
+      if Identity.equal(live, values) and app.Loader.legal(host) and host.checkLive(live)
+          and Exporter.ownFile(host, f.name, f.hash) then
         -- le dernier setup chargé par SetupLab : rien à adopter (detectPins libère les retouches revenues à sa valeur)
         local current = app.loaded[f.kind]
         if current and current.name == f.name and app.lastLoadKind == f.kind then return false end
@@ -3516,16 +3442,22 @@ local function pitStrategyNote(res, why, file)
   end
   local pressures, compound, unchecked, refused = {}, nil, {}, {}
   for _, v in ipairs(res.done) do
-    if v.kind == 'pressure' then
-      pressures[#pressures + 1] = (PIT_WHEEL[v.name] or tostring(v.name)) .. ' ' .. Util.fmt(v.value, 0)
+    if v.checked then
+      if v.kind == 'pressure' then pressures[#pressures + 1] = (PIT_WHEEL[v.name] or v.name) .. ' ' .. Util.fmt(v.read, 0) end
+      if v.kind == 'compound' and v.read >= 0 then compound = compoundName(v.read) end
+    else
+      local read = Util.isFinite(v.read) and Util.fmt(v.read, 0) or '?'
+      unchecked[#unchecked + 1] = (PIT_WHEEL[v.name] or v.name) .. ' ' .. Util.fmt(v.requested, 0) .. ' › ' .. read
     end
-    if v.kind == 'compound' and v.value >= 0 then compound = compoundName(v.value) end
-    if not v.checked then unchecked[#unchecked + 1] = tostring(v.name) end
   end
   for _, v in ipairs(res.refused) do refused[#refused + 1] = tostring(v.name) end
   local p = table.concat(pressures, ', ')
   local text
-  if compound and #pressures > 0 then
+  if not res.ok and #res.done > 0 then
+    text = 'Stratégie d\'arrêt incomplète pour ' .. file .. '.'
+    if compound then text = text .. ' Pneus : ' .. compound .. '.' end
+    if #pressures > 0 then text = text .. ' Pressions : ' .. p .. '.' end
+  elseif compound and #pressures > 0 then
     text = 'Stratégie d\'arrêt (preset sélectionné) mise à jour pour ' .. file .. ' : pneus ' .. compound
       .. ' (changement de pneus prévu à l\'arrêt), pressions ' .. p .. '.'
   elseif #pressures > 0 then
@@ -3541,10 +3473,15 @@ local function pitStrategyNote(res, why, file)
   end
   if #refused > 0 and #res.done > 0 then text = text .. ' Refusé par le jeu : ' .. table.concat(refused, ', ') .. '.' end
   for _, v in ipairs(res.skipped) do
-    text = text .. ' Pneus non posés : gomme ' .. compoundName(v.value) .. ' absente du menu d\'arrêt.'
+    if v.unavailable then
+      text = text .. ' Pneus non posés : gomme ' .. compoundName(v.value) .. ' absente du menu d\'arrêt.'
+    else
+      local state = v.locked and 'verrouillé' or (v.missing and 'absent' or (v.interrupted and 'interrompu' or 'illisible'))
+      unchecked[#unchecked + 1] = (PIT_WHEEL[v.name] or v.name) .. ' (' .. state .. ')'
+    end
   end
   if #unchecked > 0 then text = text .. ' À vérifier dans le menu d\'arrêt : ' .. table.concat(unchecked, ', ') .. '.' end
-  return text, #res.done > 0 and #refused == 0 and #res.skipped == 0 and #unchecked == 0
+  return text, res.ok
 end
 
 -- Stratégie d'arrêt d'un setup de course chargé par SetupLab, valeurs constatées dans la voiture (chargement vérifié, ou
@@ -3563,11 +3500,13 @@ function app.companionPitTarget(target)
     if app.wet.state == 'pluie' or not CarModel.isWetCompound(c) then indices[#indices + 1] = c.index end
   end
   local pick = app.Companion.pitCompound(target.TYRES, rules.allowed, comparison, indices)
-  if pick == nil then
-    log('WARN', 'pit', 'Changement de gomme obligatoire (AdvancedIA) : aucun autre composé permis')
-    return target
-  end
   local copy = {}
+  if pick == nil then
+    local warning = 'Changement de gomme obligatoire (AdvancedIA) : aucun autre composé permis'
+    log('WARN', 'pit', warning)
+    for k, v in pairs(target) do if k ~= 'TYRES' then copy[k] = v end end
+    return copy, warning
+  end
   for k, v in pairs(target) do copy[k] = v end
   copy.TYRES = pick
   log('INFO', 'pit', 'Changement de gomme obligatoire (AdvancedIA) : composé ' .. tostring(app.compoundShort(pick) or pick)
@@ -3578,13 +3517,32 @@ end
 local function applyPit(check)
   if check.kind ~= 'race' then return end
   local file = tostring(check.path):match('[^/\\]+$')
-  local res, why = Exporter.applyPitStrategy(host, app.companionPitTarget(check.target))
+  local ps = pitState()
+  local res, why, warning
+  if not ps.place then
+    why = 'voiture hors du stand'
+  elseif not ps.stopped or raceRunning() then
+    why = 'voiture en mouvement'
+  else
+    local target
+    target, warning = app.companionPitTarget(check.target)
+    local generation = app.sessionGen
+    res, why = Exporter.applyPitStrategy(host, target, check.preset, function()
+      local current = Datasource.readContext(host)
+      if not current.ok or current.key ~= app.contextKey or check.session ~= current.conditionsKey then return false end
+      local now = pitState()
+      return generation == app.sessionGen and now.place and now.stopped and not raceRunning()
+    end)
+    if res and warning then res.ok = false end
+  end
   app.pitCompoundSet = nil
   for _, e in ipairs(res and res.done or {}) do
-    if e.kind == 'compound' then app.pitCompoundSet = e.value end
+    if e.checked and e.kind == 'compound' then app.pitCompoundSet = e.read end
   end
   local note, ok = pitStrategyNote(res, why, file)
-  app.pitStrategy = { result = res, reason = why, note = note, ok = ok, seen = res and res.seen, file = file }
+  if warning then note = note .. ' ' .. warning .. '.' end
+  app.pitStrategy = { result = res, reason = why, note = note, ok = ok, seen = res and res.seen,
+    file = file, preset = check.preset }
   log(ok and 'INFO' or 'WARN', 'pit', note .. ((res and #res.seen > 0) and (' Menu d\'arrêt : ' .. table.concat(res.seen, ', '))
     or ''))
 end
@@ -3594,9 +3552,35 @@ local function loadTick()
   local check = app.loadCheck
   if check == nil then return end
   local label = COMPUTE[check.kind].label
-  local same, section = liveHasValues(check.target)
+  local why = Exporter.replayBlocker(host) or app.expired(check.kind, check.saved, true)
+  if not why and (check.interrupted or check.session ~= Datasource.readContext(host).conditionsKey) then
+    why = 'nouvelle séance'
+  end
+  if why or not Exporter.targetFolder(host) then
+    app.finishLoad(check, false)
+    app.loadTest = { ok = false, kind = check.kind, path = check.path, reason = why or 'voiture ou circuit différent' }
+    app.ui.message = 'Chargement impossible : ' .. app.loadTest.reason .. '.'
+    app.loadNote = { kind = check.kind, text = app.ui.message }
+    return
+  end
+  local same, section, state = app.Loader.verify(host, app.currentSetupText(), check.target)
+  if check.state ~= state and (state == 'validating' or state == 'unknown') then
+    app.ui.message = app.Loader.waiting({ state = state })
+  end
+  check.state = state
+  if same and check.saved then
+    local path, text = Exporter.ownFile(host, check.saved.name, check.saved.hash)
+    if path ~= check.path or text ~= check.saved.text then
+      app.finishLoad(check, false)
+      local problem = 'Fichier modifié. Actualisez la mémoire du circuit.'
+      app.loadTest = { ok = false, kind = check.kind, path = check.path, reason = problem }
+      app.ui.message = 'Chargement non confirmé. ' .. problem
+      app.loadNote = { kind = check.kind, text = app.ui.message }
+      return
+    end
+  end
   if same then
-    app.loadCheck = nil
+    app.finishLoad(check, true)
     -- setup chargé (ou déjà en place, valeurs constatées) : vos retouches se mesurent à partir de lui (celles d'avant
     -- restent gardées) ; setup de course : le preset d'arrêt rapide sélectionné prend ses pressions et son composé
     -- (demande de Vincent du 02/11/2026 : « dans le pit-stop stratégie c'est resté à 17 »)
@@ -3612,7 +3596,7 @@ local function loadTick()
     end
     applyPit(check)
     local s = app.start[check.kind]
-    if s and not s.ready and app.saved[check.kind] and app.saved[check.kind].signature == s.signature then s.ready = true end
+    if s and not s.ready and s.text and Identity.equal(setupValues(s.text), check.target) then s.ready = true end
     if check.already then
       app.loadTest = { ok = false, kind = check.kind, path = check.path,
         reason = 'non concluant : le setup en cours était déjà celui du fichier' }
@@ -3630,27 +3614,29 @@ local function loadTick()
     -- affinage de ce genre (actif ou non) : version dans la voiture ; l'essai chargé part à la Corbeille (1.5.3, décision
     -- de Vincent du 02/11/2026 : « on n'enregistre que ce qui est validé »), le setup d'avant est noté pour « Recommencer »
     local r = app.refines[check.kind]
-    local saved = app.saved[check.kind]
+    local saved = check.saved
     if r then
       r.driven = nil
       for _, entry in ipairs(r.history) do
-        if entry.version and saved and entry.signature == saved.signature then
+        local loaded = entry.trial or entry
+        if entry.version and not entry.expired and entry.status ~= 'écartée' and saved
+          and loaded.text == saved.text and loaded.signature == saved.signature then
           r.driven = entry.version
           entry.trialInCar = nil
           entry.before = entry.before or check.backupFile
           local trial = entry.trial
           if trial and trial.path == check.path and app.written[trial.file] == trial.hash then
             entry.before = check.backupFile or entry.before
-            app.saved[check.kind] = nil
-            queueFileOp({ op = 'corbeille', name = trial.file, hash = trial.hash,
-              why = 'essai de v' .. entry.version .. ' chargé dans la voiture' })
+            if app.saved[check.kind] == saved then app.saved[check.kind] = nil end
+            queueFileOp({ op = 'corbeille', name = trial.file, hash = trial.hash, expected = trial.text,
+              loadedTrial = trial, why = 'essai de v' .. entry.version .. ' chargé dans la voiture' })
           end
         end
       end
       -- setup changé : nouvelle découverte tout de suite, voiture au stand ; tours comptés de nouveau avec lui
       if r.active and r == app.refine and not check.already then
         r.needsDiscovery, r.laps, r.lapSignature, r.due, r.nextAt = true, 0, nil, true, nil
-        r.minLaps, r.minTime, r.minFamily = 0, 0, nil
+        app.Memory.resetMinimum(r, app.wet.state)
         app.ui.message = app.ui.message .. ' Affinage : nouvelle découverte au stand.'
       end
     end
@@ -3660,12 +3646,20 @@ local function loadTick()
   end
   -- horloge revenue en arrière (séance recommencée) : échéance remise à partir de maintenant
   if check.deadline > app.now + K.loadVerifySeconds then check.deadline = app.now + K.loadVerifySeconds end
-  if app.now >= check.deadline then
-    app.loadCheck = nil
+  if state == 'illegal' or app.now >= check.deadline then
+    app.finishLoad(check, false)
     app.loadTest = { ok = false, kind = check.kind, path = check.path,
       reason = 'écart : setup en cours différent du fichier chargé (' .. tostring(section or 'setup illisible') .. ')' }
     app.ui.message = 'Écart : le jeu a accepté le chargement, mais le setup en cours diffère du setup ' .. label .. ' ('
       .. tostring(section or 'setup illisible') .. ') : vérifier dans le menu de setup (' .. check.backup .. ').'
+    if state == 'unknown' or state == 'validating' or state == 'illegal' or state == 'aid' then
+      local cause = state == 'unknown' and 'valeur non observable' or (section or 'setup illisible')
+      if state == 'unknown' and section then cause = cause .. ' (' .. section .. ')' end
+      app.loadTest.reason = cause
+      app.ui.message = 'Chargement non confirmé. ' .. cause .. ' (' .. check.backup .. ').'
+    end
+    app.loadTest.state = state
+    app.loadNote = { kind = check.kind, text = app.ui.message }
     log('WARN', 'load', app.ui.message)
     refreshCaps()
   end
@@ -3691,7 +3685,7 @@ local function copyLap()
     drs = d.drs and d.drs.wing and { measure = Recorder.drsSummary(app.recorder),
       expected = d.drs.effect and 1 - d.drs.effect or nil } or nil },
     function(p) return TrackModel.sAtProgress(d.trackModel, p) end, d.trackModel.length)
-  local ok, result = Util.call(Util.get(host.ac, 'setClipboardText'), text)
+  local ok, result = host.clipboard(text)
   if ok and result ~= false then
     app.ui.message = 'Tour copié dans le presse-papiers (' .. #text .. ' caractères) : à coller dans la conversation.'
   else
@@ -3714,13 +3708,6 @@ end
 -- app.race). Jamais muet : phase et raison d'attente.
 -- ---------------------------------------------------------------------------
 
--- Version de l'affinage d'une signature de setup, ou nil.
-local function refineVersionOf(r, signature)
-  for _, entry in ipairs(r.history) do
-    if entry.version and entry.signature == signature then return entry.version end
-  end
-  return nil
-end
 
 local function refineEntry(r, version)
   for _, e in ipairs(r.history) do
@@ -3742,7 +3729,7 @@ end
 -- jour ; elle est annoncée prête au stand (voie des stands comprise), de nouveau si elle a changé depuis.
 local function carAtPit()
   local ok, car = Util.call(Util.get(host.ac, 'getCar'), 0)
-  if not (ok and car) then return true end
+  if not (ok and car) then return false end
   return Util.get(car, 'isInPit') == true or Util.get(car, 'isInPitlane') == true
 end
 app.carAtPit = carAtPit
@@ -3779,6 +3766,7 @@ end
 
 -- Annonce à l'écran (messages d'AC en haut de l'écran) : version prête, au stand.
 local function refineAnnounce(r, e)
+  if e.expired or e.selectionNote then return end
   if e.ready and e.readyAt == e.updates then return end
   -- arrivée (relecture du 05/11/2026) : une seule annonce par version ; le tour du drapeau, compté quelques images après
   -- elle, la met à jour sans nouveau message
@@ -3885,115 +3873,85 @@ local function raceComputeWait(r)
   return 'analyse de vos tours de course : le setup sera calculé à l\'arrivée'
 end
 
--- Effets d'une version (décision de Vincent du 26/10/2026) : ses réglages changés regroupés (Config.effectGroups),
--- chacun gardé par défaut ; un groupe déjà trié garde son choix quand la version est mise à jour.
-local function groupOfKind(kind)
-  for _, g in ipairs(Config.effectGroups) do
-    if g.kinds and g.kinds[kind] then return g end
-  end
-  return nil
-end
-
--- Chaque réglage changé (item, clé : variable, « TYRES », « aid:section ») est gardé ou refusé ; un groupe est gardé si
--- tous ses réglages le sont. Un choix déjà fait est conservé quand la version est mise à jour.
-local function effectGroupsOf(e, previous)
-  local keep = {}
-  for _, g in ipairs(previous or {}) do
-    for _, item in ipairs(g.items or {}) do keep[item.key] = item.keep end
-  end
-  local byKey, list = {}, {}
-  local function add(def, item)
-    local g = byKey[def.key]
-    if g == nil then
-      g = { key = def.key, label = def.label, items = {}, contribution = 0, keep = true }
-      byKey[def.key] = g
-    end
-    if keep[item.key] ~= nil then item.keep = keep[item.key] else item.keep = true end
-    g.items[#g.items + 1] = item
-    g.contribution = g.contribution + (item.contribution or 0)
-    g.keep = g.keep and item.keep
-  end
-  local other = Config.effectGroups[#Config.effectGroups]
-  for _, c in ipairs(e.changeList or {}) do
-    add(groupOfKind(c.var.kind) or other, { key = c.var.key, change = c, label = c.var.label, contribution = c.contribution or 0 })
-  end
-  local compound = e.compound
-  if compound and compound.changed then
-    for _, def in ipairs(Config.effectGroups) do
-      if def.compound then add(def, { key = 'TYRES', compound = true, label = 'Composé de pneus', contribution = 0 }) end
-    end
-  end
-  local sections = {}
-  for section in pairs(e.aids or {}) do sections[#sections + 1] = section end
-  table.sort(sections)
-  for _, section in ipairs(sections) do
-    local aid = e.aids[section]
-    if aid.to then
-      for _, def in ipairs(Config.effectGroups) do
-        if def.aids then
-          add(def, { key = 'aid:' .. section, aid = section, label = section, from = aid.from, to = aid.to, contribution = 0 })
-        end
-      end
-    end
-  end
-  for _, def in ipairs(Config.effectGroups) do
-    if byKey[def.key] then list[#list + 1] = byKey[def.key] end
-  end
-  return list
-end
-
--- Réglages gardés et nombre de réglages changés de la version.
-local function keptCount(e)
-  local n, kept = 0, 0
-  for _, g in ipairs(e.groups or {}) do
-    for _, item in ipairs(g.items) do
-      n = n + 1
-      if item.keep then kept = kept + 1 end
-    end
-  end
-  return kept, n
-end
+local keptCount, keptSetup = app.Refine.count, app.Refine.selection
 app.keptCount = keptCount
 
--- Setup des seuls effets gardés : texte, signature et famille ; nil et la raison si impossible.
-local function keptSetup(e)
-  local kept, n = keptCount(e)
-  if kept == n then return { text = e.text, signature = e.signature, family = e.family, all = true } end
-  local d = e.disc
-  if not (d and d.space and e.deltas) then return nil, 'données de la version absentes' end
-  local refused = {}
-  for _, g in ipairs(e.groups) do
-    for _, item in ipairs(g.items) do
-      if not item.keep then
-        if item.change then refused[item.change.var.key] = true end
-        if item.compound then refused.TYRES = true end
-        if item.aid then refused['aid:' .. item.aid] = true end
-      end
+-- Une sélection partielle passe dans le même ordonnanceur que la recherche. Un second clic peut remplacer
+-- la demande, jamais transférer une autorisation à une autre sélection ou à une autre séance.
+function app.dropIntent(r)
+  for _, e in ipairs(r and r.history or {}) do
+    if e.preview then e.preview.intent = nil end
+  end
+end
+
+function app.preview(r, e, intent)
+  if e.expired or e.status == 'écartée' then return false end
+  local kept, total = keptCount(e)
+  if kept == total or e.status == 'validée' then return true end
+  if kept == 0 then
+    e.selectionNote = 'Aucun réglage gardé.'
+    return false
+  end
+  local selected, why = keptSetup(e)
+  if not selected then
+    e.selectionError, e.selectionNote = why, why
+    app.ui.message = why
+    return false
+  end
+  local job = e.preview
+  if job and job.text == selected.text then
+    if job.result then return true end
+    if job.failed then app.ui.message = job.failed return false end
+    if intent then job.intent = intent end
+    app.ui.message = 'Vérification des réglages gardés en cours.'
+    return false
+  end
+  job = { text = selected.text, intent = intent }
+  e.selectionError = nil
+  e.preview, e.selectionNote = job, 'Vérification des réglages gardés en cours.'
+  local id = 'selection_' .. r.kind
+  Util.schedulerCancel(app.scheduler, id)
+  Util.schedulerAdd(app.scheduler, id, function(ctx)
+    local result, reason = app.Selection.run(e, selected, ctx)
+    if not result then error(reason, 0) end
+    return result
+  end, function(ok, result)
+    if e.preview ~= job or e.expired or (e.status and e.status ~= 'essai') then return end
+    if result == 'cancelled' then
+      e.preview, e.selectionNote = nil, 'Vérification interrompue. Vérifiez les réglages gardés.'
+      return
     end
+    if not ok then
+      job.failed = Util.truncate(tostring(result), K.textMax.error)
+      e.selectionError, e.selectionNote = job.failed, job.failed
+      if app.refine == r then app.ui.message = job.failed end
+      return
+    end
+    local latest = keptSetup(e)
+    if not latest or latest.text ~= job.text then
+      e.preview, e.selectionNote = nil, 'La sélection a changé. Vérifiez les réglages gardés.'
+      return
+    end
+    job.result, job.family, e.view, e.selectionNote = result, latest.family, result, nil
+    e.timeCurrent, e.timeProposed, e.gain = result.timeCurrent, result.timeProposed, result.timeCurrent - result.timeProposed
+    if app.refine == r and not app.inert and refineEntry(r, e.version) == e then
+      app.ui.message = 'Sélection vérifiée.'
+      if job.intent then app.handleIntents(job.intent) end
+    end
+  end)
+  app.ui.message = 'Vérification des réglages gardés en cours.'
+  return false
+end
+
+function app.updateSelection(r, e)
+  e.preview, e.selectionNote, e.selectionError = nil, nil, nil
+  Util.schedulerCancel(app.scheduler, 'selection_' .. r.kind)
+  if e.originalView then
+    e.view = e.originalView
+    e.timeCurrent, e.timeProposed = e.view.timeCurrent, e.view.timeProposed
+    e.gain = (e.timeCurrent or 0) - (e.timeProposed or 0)
   end
-  local deltas = {}
-  for key, value in pairs(e.deltas) do
-    if not refused[key] then deltas[key] = value end
-  end
-  local values, errors = SetupSpace.values(d.space, deltas, { fuel = true })
-  if #errors > 0 then return nil, table.concat(errors, ' ; ') end
-  local compound = e.compound
-  local tyres = d.compoundIndex
-  if compound and compound.changed and not refused.TYRES then
-    values.TYRES = compound.index
-    tyres = compound.index
-  end
-  local text, why = SetupSpace.render(e.baseText, values)
-  if text == nil then return nil, table.concat(why or {}, ' ; ') end
-  local aidValues = {}
-  for section, aid in pairs(e.aids or {}) do
-    if aid.to and not refused['aid:' .. section] then aidValues[section] = aid.to end
-  end
-  if next(aidValues) then text = SetupSpace.renderOptional(text, aidValues) end
-  return { text = text, signature = signatureOf(d.setup.spinners, values, tyres),
-    family = signatureOf(d.setup.spinners, values, tyres, K.familyIgnored), refused = refused, all = false,
-    deltas = deltas, compoundSlot = (compound and compound.changed and not refused.TYRES) and compound.slot or nil,
-    compoundIndex = tyres }
+  app.preview(r, e)
 end
 
 -- Effets refusés : gardés à leur ancienne valeur par les calculs suivants (sinon le même changement reviendrait au
@@ -4102,14 +4060,14 @@ local function refineFinish(r, q)
   local note = { bucket = q.conditions and q.conditions.bucket or 'sec', timeCurrent = result.timeCurrent,
     timeProposed = result.timeProposed, calibrated = result.calibrated, gain = gain, changes = #result.changes }
   local pending = refinePending(r)
-  local origin = q.discovery and q.discovery.signature
+  local origin = q.discovery and app.Refine.key(q.discovery.setup.text, note.bucket, q.discovery.signature)
   local shown = nil
   if origin and r.rejected[origin] then
     -- calcul parti d'une version non gardée encore dans la voiture : rien de proposé
     note.note = 'parti d\'une version non gardée : rien de proposé'
     r.waiting = 'Le setup dans la voiture n\'est pas celui retenu : charger au stand le setup validé (bouton vert « Charger »), '
       .. 'ou changer de départ.'
-  elseif not app.proposalChanges(result) or gain < K.refineMinGain then
+  elseif not app.proposalChanges(result) or (gain < K.refineMinGain and not app.Refine.fuelChanged(result)) then
     -- audit C05 (21/12/2026) : un changement de gomme ou d'aide seul est une proposition ; « rien » dit pourquoi
     local nothing = not app.proposalChanges(result)
     note.note = nothing and 'setup actuel conservé : aucune modification à proposer'
@@ -4129,11 +4087,11 @@ local function refineFinish(r, q)
     end
   else
     local p, why = proposalOf(r.kind)
-    local known = p and refineVersionOf(r, p.signature)
+    local known = p and app.Refine.version(r, p)
     if p == nil then
       note.note = 'proposition impossible : ' .. tostring(why)
       r.waiting = note.note
-    elseif r.rejected[p.signature] then
+    elseif r.rejected[app.Refine.key(p.text, p.bucket, p.signature)] then
       note.note = 'identique à une version non gardée : pas reproposée'
       r.waiting = note.note .. ' ; nouveau calcul au prochain ' .. (r.kind == 'race' and 'tour de course' or 'tour propre')
     elseif known and not (pending and known == pending.version) then
@@ -4159,16 +4117,23 @@ local function refineFinish(r, q)
       -- tri effet par effet : deltas, découverte d'origine, composé et aides gardés avec la version (le calcul
       -- suivant remplace app[kind])
       e.deltas, e.disc, e.compound, e.aids, e.baseText = result.deltas, p.d, result.compound, result.aids, p.baseText
-      e.groups = effectGroupsOf(e, e.groups)
+      e.inputs, e.conditions, e.snapshot = q.inputs, q.conditions, q.snapshot
+      e.raceLaps = result.race and result.race.laps
+      local fuel = result.fuel
+      e.fuelRequired = (result.race and result.race.fuelFrom and result.race.fuelStart > result.race.fuelFrom)
+        or (fuel and fuel.from and fuel.liters and fuel.liters > fuel.from) or false
+      e.groups = app.Refine.groups(e, e.groups)
+      e.changes = select(2, keptCount(e))
       -- affichage seul (pages Racing 26 : équilibre, pneus, vitesse de la version) : son calcul, gardé pour les trois
       -- dernières versions (une découverte efface app[kind])
-      e.view = result
+      e.view, e.originalView, q.decision = result, result, e
+      app.updateSelection(r, e)
       local views = 0
       for i = #r.history, 1, -1 do
         local h = r.history[i]
         if h.view then
           views = views + 1
-          if views > K.refineViewsKept then h.view = nil end
+          if views > K.refineViewsKept then h.view, h.originalView, h.snapshot, h.preview = nil, nil, nil, nil end
         end
       end
       -- même setup déjà enregistré à la main : validable sans nouveau fichier
@@ -4184,7 +4149,7 @@ local function refineFinish(r, q)
   end
   if note.note then refineNote(r, note) end
   refineTrim(r)
-  app.ui.message = 'Affinage ' .. COMPUTE[r.kind].label .. ' : ' .. (shown and ('v' .. shown.version
+  app.ui.message = 'Affinage ' .. COMPUTE[r.kind].label .. ' : ' .. (shown and shown.selectionNote or shown and ('v' .. shown.version
     .. (shown.ready and (shown.updates > 0 and ' mise à jour' or ' prête') or ' en préparation') .. ', gain prévu '
     .. Util.fmt(shown.gain, 3) .. ' s' .. (shown.ready and ' : l\'essayer, trier ses réglages et la valider, ou recommencer'
       or (raceIn() and ' (provisoire) : analyse de vos tours de course jusqu\'à l\'arrivée'
@@ -4208,7 +4173,7 @@ local function startReady(kind)
     -- audit F02 (ET06) : la découverte peut dater d'avant une retouche au menu d'AC ; les crans lus maintenant le
     -- confirment (une fois par découverte)
     s.liveChecked = app.discovery
-    if liveSignature() == s.signature then s.ready = true end
+    if app.Loader.ready(host, app.currentSetupText(), s.text) then s.ready = true end
   end
   return s ~= nil and s.ready == true
 end
@@ -4223,9 +4188,12 @@ end
 local function refineTick()
   local r = app.refine
   if not (r and r.active) or app.inert then return end
+  if app.loadCheck then return end
   local kind = r.kind
   -- minutes de roulage avec le setup en cours (en piste, voiture qui roule, jeu non en pause)
   local now = app.now
+  if r.minBucket and r.minBucket ~= app.wet.state then app.Memory.resetMinimum(r, app.wet.state) end
+  r.minBucket = app.wet.state
   if r.minClock and now > r.minClock and now - r.minClock < K.refineClockGapMax and not app.recordContext.paused and carRolling() then
     r.minTime = (r.minTime or 0) + (now - r.minClock)
   end
@@ -4252,9 +4220,12 @@ local function refineTick()
   -- cours terminées (une calibration en cours n'est pas perdue)
   if r.needsDiscovery then
     if app.discoveryState == 'running' or Util.schedulerBusy(app.scheduler) then return end
-    r.needsDiscovery = false
     startDiscovery()
     return
+  end
+  if r.raceSource then
+    if app.discoveryState == 'running' then return end
+    if not app.confirmRaceSource(r) then return end
   end
   if r.phase == 'calcul' then
     if app.pendingComputes[kind] then
@@ -4344,17 +4315,23 @@ end
 
 -- Texte du setup par défaut de la voiture (carburant, composé et réglages du script de la voiture : ceux du setup en
 -- cours), ou nil et la raison.
+function app.canReset(d, sp)
+  return sp.name ~= 'FUEL' and not tostring(sp.name):find('^CUSTOM_SCRIPT') and sp.readOnly ~= true
+    and sp.visible ~= false and not (d.space and d.space.locked[sp.name]) and Util.isFinite(sp.defaultValue)
+end
+
 local function defaultSetup(d)
   local values = {}
   for _, sp in ipairs(d.setup and d.setup.spinners or {}) do
-    local script = tostring(sp.name):find('^CUSTOM_SCRIPT') ~= nil
-    if sp.name ~= 'FUEL' and not script and sp.readOnly ~= true and sp.visible ~= false and Util.isFinite(sp.defaultValue) then
+    if app.canReset(d, sp) then
       values[sp.name] = sp.defaultValue
     end
   end
   if next(values) == nil then return nil, 'valeurs par défaut des réglages illisibles' end
   local text, errors = SetupSpace.render(d.setup.text, values)
   if text == nil then return nil, table.concat(errors or {}, ' ; ') end
+  local parsed, problem = SetupSpace.verifyFile(d, text, values, values.TYRES or d.compoundIndex)
+  if not parsed then return nil, problem end
   return text, values
 end
 
@@ -4363,7 +4340,7 @@ end
 function app.defaultAvailable()
   local d = app.discovery
   for _, sp in ipairs(d and d.setup and d.setup.spinners or {}) do
-    if Util.isFinite(sp.defaultValue) and sp.name ~= 'FUEL' and not tostring(sp.name):find('^CUSTOM_SCRIPT') then
+    if app.canReset(d, sp) then
       return true
     end
   end
@@ -4373,17 +4350,66 @@ end
 local function refineStop()
   local r = app.refine
   if not (r and r.active) then return end
+  app.dropIntent(r)
+  r.raceSource = nil
   r.active, r.phase, r.due, r.needsDiscovery, r.forceNext = false, 'arrêté', false, false, nil
   app.ui.message = 'Affinage arrêté' .. (r.version > (r.base or 0) and (' : dernière version v' .. r.version .. '.') or '.')
   log('INFO', 'refine', app.ui.message)
 end
 
+-- Un départ lancé depuis une qualification ou une course sauvegardée attend le verdict de CSP.
+-- Ne jamais retomber sur une autre version encore dans la voiture si la demande échoue.
+function app.cancelRaceSource(r)
+  if r ~= app.refine or not r.active then return end
+  app.auto, app.manualKind, app.pendingComputes.race = false, nil, nil
+  refineStop()
+end
+
+function app.finishLoad(check, ok)
+  app.loadCheck, app.inCar = nil, nil
+  local r = check.raceStart
+  if not r or r ~= app.refine or not r.active then return end
+  if not ok then
+    app.cancelRaceSource(r)
+    return
+  end
+  r.raceSource = { session = check.session, saved = check.saved }
+  r.needsDiscovery, r.due, r.nextAt = true, true, nil
+  r.laps, r.lapSignature = 0, nil
+  app.Memory.resetMinimum(r, app.wet.state)
+end
+
+-- Le fichier ou la voiture peut encore changer pendant la découverte qui suit le chargement.
+function app.confirmRaceSource(r)
+  local source = r.raceSource
+  local saved = source.saved
+  local path, text = Exporter.ownFile(host, saved.name, saved.hash)
+  local issue
+  if app.discoveryState ~= 'done' or source.session ~= Datasource.readContext(host).conditionsKey
+      or (saved.bucket and saved.bucket ~= app.wet.state) then
+    issue = 'Conditions modifiées. Relancez le calcul.'
+  elseif path ~= saved.path or text ~= saved.text then
+    issue = 'Fichier modifié. Actualisez la mémoire du circuit.'
+  elseif not app.Loader.ready(host, app.currentSetupText(), text) then
+    issue = 'Chargement non confirmé.'
+  end
+  r.raceSource = nil
+  if not issue then return true end
+  app.cancelRaceSource(r)
+  app.ui.message = issue
+  log('WARN', 'load', issue)
+  return false
+end
+
 local function refineStart(kind)
   local prev = app.refines[kind]
+  -- Si la voiture est déjà confirmée, le changement de mode peut conserver la relecture à faire.
+  local rediscover = app.refine and app.refine.active and app.refine.needsDiscovery
   if prev and not prev.active and prev.sessionKey == app.conditionsKey and prev.startRef == app.start[kind] then
     if app.refine and app.refine.active and app.refine ~= prev then refineStop() end
     app.refine = prev
     prev.active, prev.phase, prev.due, prev.nextAt = true, 'tours', true, nil
+    prev.needsDiscovery = rediscover or false
     -- relancer l'affinage, c'est répondre « continuer » à la question posée après une validation (1.5.3)
     prev.choice = nil
     app.ui.message = 'Affinage ' .. COMPUTE[kind].label .. ' repris' .. (prev.version > (prev.base or 0)
@@ -4400,7 +4426,7 @@ local function refineStart(kind)
   if app.refine and app.refine.active then refineStop() end
   for _, e in ipairs(prev and prev.history or {}) do
     if e.version and e.status == 'essai' and e.trial and app.written[e.trial.file] == e.trial.hash then
-      queueFileOp({ op = 'corbeille', name = e.trial.file, hash = e.trial.hash,
+      queueFileOp({ op = 'corbeille', name = e.trial.file, hash = e.trial.hash, expected = e.trial.text,
         why = 'essai de v' .. e.version .. ' abandonné (nouvel affinage)' })
       if app.saved[kind] and app.saved[kind].name == e.trial.file then app.saved[kind] = nil end
       app.trialFamilies = app.trialFamilies or {}
@@ -4416,11 +4442,16 @@ local function refineStart(kind)
   local d = app.discovery
   local f = d and d.family and app.recorder.laps.family[Recorder.bestKey(d.family, app.wet.state)]
   if f then
-    local n = Ui.lapCount(f, kind)
-    local sum = kind == 'race' and ((f.raceCount or 0) > 0 and f.raceSum or f.sum) or (f.cleanSum or 0)
-    r.minFamily, r.minLaps, r.minTime = d.family, n, sum
+    local n, sum = app.Memory.pace(f)
+    if kind ~= 'race' then n, sum = f.sessionCount or 0, f.sessionSum or 0 end
+    r.minFamily, r.minBucket, r.minLaps, r.minTime = d.family, app.wet.state, n, sum
   end
   log('INFO', 'refine', 'Affinage ' .. COMPUTE[kind].label .. ' lancé')
+  if rediscover or app.loadCheck then
+    r.needsDiscovery, r.due = rediscover or false, true
+    app.ui.message = app.setupWait()
+    return
+  end
   local why = kind == 'race' and raceBlocker() or nil
   local wait = raceComputeWait(r)
   if not startReady(kind) or not refineMinReached(r) or why or wait then
@@ -4491,24 +4522,9 @@ function app.retouchSlots(family, bucket)
   return list
 end
 
--- Vos temps réels avec ce setup plus rapides que ceux de la case m : { best | mean, laps, was }, ou nil.
-function app.retouchGain(m, f)
-  if m.group == 'course' then
-    local n = f and f.raceCount or 0
-    if n >= K.retouchRaceLaps and Util.isFinite(m.mean) and (m.laps or 0) > 0 and f.raceSum / n < m.mean - K.lapTimeEps then
-      return { mean = f.raceSum / n, laps = n, was = m.mean }
-    end
-  else
-    -- meilleur tour compté par AC avec ce setup dans la séance (un tour plus lent ensuite ne l'efface pas)
-    local best = f and f.acBest
-    if Util.isFinite(best) and Util.isFinite(m.best) and best < m.best - K.lapTimeEps then return { best = best, was = m.best } end
-  end
-  return nil
-end
-
 -- À chaque tour : vos retouches plus rapides qu'une référence (temps réels) sont mises en attente d'enregistrement.
 function app.retouchCheck(lap)
-  if app.inert or lap.family == nil or not app.discovery then return end
+  if app.inert or not app.Memory.comparable(lap) or lap.family == nil or not app.discovery then return end
   app.retouchSeen = app.retouchSeen or {}
   local key = Recorder.bestKey(lap.family, lap.bucket)
   if app.retouchSeen[key] then return end
@@ -4527,10 +4543,13 @@ function app.retouchCheck(lap)
     end
   end
   local f = app.recorder.laps.family[key]
-  local slots, gains, any = app.retouchSlots(lap.family, lap.bucket), {}, false
+  local slots, sources, any = app.retouchSlots(lap.family, lap.bucket), {}, false
   for _, slot in ipairs(slots) do
-    gains[slot] = app.retouchGain(app.memory[slot], f) or false
-    any = any or gains[slot] ~= false
+    local m = app.memory[slot]
+    local faster = app.Memory.retouchGain(m, f) ~= nil
+    sources[#sources + 1] = { key = slot, file = m.file, path = m.path, text = m.text, hash = m.hash,
+      group = m.group, bucket = m.bucket, faster = faster }
+    any = any or faster
   end
   -- recalculé à chaque tour jusqu'à l'arrêt (relecture du 16/11/2026 : un premier tour plus rapide que la qualif figeait la
   -- décision avant que la moyenne de course ait ses tours) ; décidé une fois pour toutes à l'écriture ou devant un setup figé
@@ -4539,22 +4558,8 @@ function app.retouchCheck(lap)
     return
   end
   local known = app.retouchPending and app.retouchPending.family == lap.family
-  app.retouchPending = { family = lap.family, bucket = lap.bucket, slots = slots, gains = gains }
+  app.retouchPending = { family = lap.family, bucket = lap.bucket, sources = sources }
   if not known then log('INFO', 'retouch', 'Vos retouches sont plus rapides : enregistrées voiture arrêtée.') end
-end
-
--- Crans retouchés du setup de la voiture par rapport au texte d'une référence (carburant et répartition de freinage : les
--- siens) : valeurs et nombre, ou nil (valeur non entière).
-function app.retouchValues(live, ref)
-  local values, n = {}, 0
-  for name, value in pairs(live) do
-    local other = ref[name]
-    if not K.familyIgnored[name] and other ~= nil and value ~= other then
-      if not (Util.isFinite(value) and value == math.floor(value)) then return nil end
-      values[name], n = value, n + 1
-    end
-  end
-  return values, n
 end
 
 -- Numéro de la prochaine version d'un genre : fichiers, mémoire, et versions des affinages (même en attente, sans fichier).
@@ -4585,28 +4590,38 @@ function app.retouchTick()
   if pending == nil or app.inert or app.loadCheck or #app.fileOps > 0 or not carStopped() then return end
   local d = app.discovery
   if not (d and d.setup) then return end
-  local liveText = app.currentSetupText()
-  if liveText == nil then return end
-  app.retouchPending = nil
-  local live = setupValues(liveText)
-  -- la référence la plus proche du setup de la voiture (moins de crans retouchés)
-  local m, values, n, slot = nil, nil, math.huge, nil
-  for _, key in ipairs(pending.slots) do
-    local c = app.memory[key]
-    local v, k = nil, nil
-    if c and c.text then v, k = app.retouchValues(live, setupValues(c.text)) end
-    if v and k < n then m, values, n, slot = c, v, k, key end
+  local legal, why, state = app.Loader.legal(host)
+  if state == 'validating' then
+    pending.since = pending.since or app.now
+    if app.now >= pending.since and app.now - pending.since < K.loadVerifySeconds then return end
   end
-  if m == nil then
+  app.retouchPending = nil
+  if not legal or pending.bucket ~= app.wet.state then
+    app.retouchLog(pending.family, 'Retouches non enregistrées : ' .. tostring(why or 'état de piste différent'))
+    return
+  end
+  local _, problem, live = app.observedSetup()
+  if not live then
+    app.retouchLog(pending.family, 'Retouches non enregistrées : ' .. tostring(problem))
+    return
+  end
+  local source, values, n = app.Memory.closest(live, pending.sources)
+  local m = source and app.memory[source.key]
+  if not m then
     app.retouchLog(pending.family, 'Retouches non enregistrées : réglage non entier, setup non comparable à la référence.')
     return
   end
-  local p = pending.gains[slot]
+  local active = app.refines[memoryKind(m.group)]
+  if not app.Memory.unchanged(m, source) or (active and active.active) or not Exporter.intact(host, m) then
+    app.retouchLog(pending.family, 'Retouches non enregistrées : référence indisponible ou affinage en cours.')
+    return
+  end
+  local seenKey = Recorder.bestKey(pending.family, pending.bucket)
+  local p = source.faster and app.Memory.retouchGain(m, app.recorder.laps.family[seenKey])
   if not p then
     app.retouchLog(pending.family, 'Retouches de ' .. m.file .. ' non enregistrées : pas plus rapides que ce setup.')
     return
   end
-  local seenKey = Recorder.bestKey(pending.family, pending.bucket)
   if m.locked then
     app.retouchSeen[seenKey] = true
     app.ui.message = 'Vos retouches de ' .. m.file .. ' sont plus rapides, mais ce setup est figé (' .. memoryTitle(m)
@@ -4617,7 +4632,10 @@ function app.retouchTick()
   p.family, p.bucket = pending.family, pending.bucket
   local text = n > 0 and n <= K.retouchMaxChanges and SetupSpace.render(m.text, values) or nil
   local signature, family = nil, nil
-  if text then signature, family = fileSignatures(d, setupValues(text)) end
+  if text and not app.setupProblem(text, d) then
+    for name in pairs(values) do if d.space.locked[name] then return end end
+    signature, family = fileSignatures(d, setupValues(text))
+  end
   if family ~= p.family then
     app.retouchLog(pending.family, 'Retouches de ' .. m.file .. ' non enregistrées : ' .. (n > K.retouchMaxChanges
       and ('trop de réglages différents (' .. n .. '), un autre setup que la référence') or 'setup de la voiture changé depuis')
@@ -4641,14 +4659,17 @@ function app.retouchTick()
     path = w.path, text = text, signature = signature, family = family, origin = m.origin, carId = m.carId,
     best = p.best, mean = p.mean, laps = p.laps, replaced = m, retouched = true }
   memoryPut(entry)
-  if kind == 'quali' then validatedPut(w.name, hash, version) end
+  if kind == 'quali' then validatedPut(w.name, hash, version, m.bucket) end
   setLoadTarget(kind, entry)
   -- le setup de la voiture est désormais ce fichier : référence des retouches suivantes (comme un chargement par le menu)
-  local kept = {}
-  for name, pin in pairs(app.pins[kind] or {}) do
-    if pin.refused then kept[name] = pin end
+  -- Conserver les retouches du pilote si le fichier de référence diffère de la voiture (litres ou freinage).
+  if app.Loader.ready(host, app.currentSetupText(), text) then
+    local kept = {}
+    for name, pin in pairs(app.pins[kind] or {}) do
+      if pin.refused then kept[name] = pin end
+    end
+    app.loaded[kind], app.lastLoadKind, app.pins[kind] = { values = setupValues(text), name = w.name }, kind, kept
   end
-  app.loaded[kind], app.lastLoadKind, app.pins[kind] = { values = setupValues(text), name = w.name }, kind, kept
   queueBackupCleanup()
   local saved = { file = w.name }
   Store.put(app.store, storeKey('last', d, kind), saved, stamp())
@@ -4656,66 +4677,65 @@ function app.retouchTick()
   app.lastSaved[kind] = saved
   app.ui.message = 'Vos retouches de ' .. m.file .. ' sont plus rapides (' .. Ui.lapTime(p.best or p.mean) .. ' contre '
     .. Ui.lapTime(p.was) .. ') : enregistrées en v' .. version .. ' (' .. w.name .. '), setup de référence ('
-    .. memoryTitle(entry) .. ') gardé en mémoire.'
+    .. memoryTitle(entry) .. (app.commitMemory(entry) and ') gardé en mémoire.' or ') pour cette séance.')
   log('INFO', 'retouch', app.ui.message)
 end
 
 -- Écrit le fichier d'une version, à sa validation seulement (décision de Vincent du 21/10/2026) : nom choisi
 -- (sinon « SetupLab »), genre, pluie, « _vN » (22/10/2026) ; jamais d'écrasement. Elle devient le setup à charger
 -- au stand. Renvoie vrai, ou faux et la raison.
-local function writeVersion(r, e)
-  -- effets gardés (décision de Vincent du 26/10/2026) : la version enregistrée n'a que les groupes gardés
-  local kept, why = keptSetup(e)
-  if kept == nil then return false, why end
-  if e.file and (kept.all or e.status == 'validée') then
+local function writeVersion(r, e, kept)
+  if not kept.all and not (e.preview and e.preview.text == kept.text and e.preview.result) then
+    return false, 'Vérification des réglages gardés en cours.'
+  end
+  local trial = e.trial
+  if e.file and not trial and (kept.all or e.status == 'validée') then
     -- audit F07 (ST08) : le fichier déjà enregistré est relu ; absent ou modifié, la version est réécrite sous un nom libre
-    local okF, onDisk = Util.call(Util.get(host.io, 'load'), e.path)
-    if okF and onDisk == e.text then
-      if r.kind == 'quali' and e.hash then validatedPut(e.file, e.hash, e.version) end
+    if Exporter.intact(host, e) then
+      if r.kind == 'quali' and e.hash then validatedPut(e.file, e.hash, e.version, e.bucket) end
       setLoadTarget(r.kind, e)
       return true
     end
     log('INFO', 'files', 'v' .. e.version .. ' : ' .. tostring(e.file) .. ' absent ou modifié sur le disque, version réécrite.')
   end
   if app.inert then return false, app.inert end
-  local trial = e.trial
   local base = fileBase(r.kind, e.bucket) .. '_v' .. e.version
   local w
-  if kept.all and trial and app.written[trial.file] == trial.hash then
+  if trial and trial.text == kept.text and app.written[trial.file] == trial.hash then
     -- tout gardé après l'essai : le fichier d'essai devient la version (renommé, jamais réécrit)
-    w = Exporter.renameOwn(host, trial.file, trial.hash, base)
+    w = Exporter.renameOwn(host, trial.file, trial.hash, base, trial.text)
     if w.ok then followRename(trial.file, w.name, w.path) end
   else
     w = Exporter.writeNew(host, base, kept.text)
   end
   if not w.ok then return false, tostring(w.reason) end
-  if not kept.all then
-    -- version partielle : son contenu et sa famille ; l'essai, encore dans la voiture, n'est plus une base de calcul,
-    -- son fichier part à la Corbeille ; effets refusés gardés à leur ancienne valeur
-    if trial then
-      if trial.signature ~= kept.signature then r.rejected[trial.signature] = true end
-      queueFileOp({ op = 'corbeille', name = trial.file, hash = trial.hash, why = 'essai de v' .. e.version .. ' trié' })
+  if trial and trial.text ~= kept.text then
+    if not Identity.sameValues(trial.text, kept.text) then
+      r.rejected[app.Refine.key(trial.text, trial.bucket, trial.signature)] = true
     end
+    queueFileOp({ op = 'corbeille', name = trial.file, hash = trial.hash, expected = trial.text,
+        why = 'essai de v' .. e.version .. ' trié' })
+    e.trialFamily, e.trialInCar = trial.family, r.driven == e.version
+    if e.trialInCar then r.driven = nil end
+  end
+  if not kept.all then
     pinRefused(r.kind, e, kept.refused)
-    e.trialFamily = trial and trial.family or e.trialFamily
-    e.trialInCar = trial ~= nil and r.driven == e.version
     e.text, e.signature, e.family = kept.text, kept.signature, kept.family
-    -- audit C02 (21/12/2026) : la version gardée a son propre modèle physique (une table neuve : jamais celle de l'essai
-    -- complet) ; le temps et le gain prévus étaient ceux de l'essai complet : estimation à recalculer, rien n'est gardé
-    local full = e.known or {}
-    e.known = { label = tostring(full.label or 'setup proposé') .. ', réglages gardés',
+    e.known = { label = 'réglages gardés', predicted = e.view.timeProposed,
       setup = physicalSetup(e.disc, kept.deltas, kept.compoundSlot), compoundIndex = kept.compoundIndex,
-      factors = full.factors }
-    e.fullGain, e.partial = e.gain, true
+      factors = e.view.factorsUsed }
+    e.fullGain, e.partial = e.originalView.timeCurrent - e.originalView.timeProposed, true
+    e.deltas, e.compound, e.aids = kept.deltas, e.view.compound, e.view.aids
+    e.changes, e.changeList = keptCount(e), e.view.changes
   end
   e.trial = nil
   e.file, e.path, e.hash, e.ownFile = w.name, w.path, Util.hashString(kept.text), true
   app.written[w.name] = e.hash; app.writtenGen = app.writtenGen + 1
-  if r.kind == 'quali' then validatedPut(w.name, e.hash, e.version) end
+  if r.kind == 'quali' then validatedPut(w.name, e.hash, e.version, e.bucket) end
   setLoadTarget(r.kind, e)
   -- tours roulés avec elle : calibration et validation en jeu (§14.1)
   if e.known then rememberSetup(e.signature, e.known) end
-  local saved = { file = w.name, gain = (not e.partial) and e.gain or nil, time = (not e.partial) and e.timeProposed or nil }
+  local saved = { file = w.name, gain = e.gain, time = e.timeProposed }
   Store.put(app.store, storeKey('last', app.discovery, r.kind), saved, stamp())
   app.lastSaved = app.lastSaved or {}
   app.lastSaved[r.kind] = saved
@@ -4727,6 +4747,9 @@ end
 -- qu'après déverrouillage ; la référence remplacée est gardée, rendue si la version est écartée après
 -- l'essai). Renvoie l'entrée de la mémoire, ou nil (refus dit).
 local function refineValidate(r, e)
+  if e.status == 'écartée' then return nil end
+  local expired = app.expired(r.kind, e, true)
+  if expired then app.ui.message = expired return nil end
   local m = app.memory[e.group .. '|' .. e.bucket]
   -- audit C01 : le verrou est jugé sur la configuration finale (effets gardés seulement), calculée avant toute écriture ;
   -- une version partielle d'une référence figée ne la remplace pas
@@ -4735,23 +4758,25 @@ local function refineValidate(r, e)
     app.ui.message = 'v' .. e.version .. ' non validée : ' .. tostring(whyFinal) .. '.'
     return nil
   end
-  local same = m ~= nil and m.signature == final.signature
-  if m and m.locked and not same then
+  local same = m ~= nil and m.text == final.text
+  if m and m.locked then
+    if same and m.file == e.file and m.hash == e.hash and e.status == 'validée' and Exporter.intact(host, m) then
+      return m
+    end
     app.ui.message = 'Setup figé pour ' .. memoryTitle(m) .. ' (' .. m.file .. ') : le déverrouiller d\'abord (Mémoire du circuit).'
     return nil
   end
-  local ok, why = writeVersion(r, e)
+  local ok, why = writeVersion(r, e, final)
   if not ok then
     app.ui.message = 'v' .. e.version .. ' non validée : écriture impossible (' .. tostring(why) .. ').'
     log('WARN', 'memory', app.ui.message)
     return nil
   end
-  e.status = 'validée'
+  e.status, e.preview, e.snapshot, e.originalView = 'validée', nil, nil, nil
   r.waiting = nil
   if m and not same then e.replaced = m end
   local entry = { group = e.group, bucket = e.bucket, file = e.file, hash = e.hash, version = e.version,
-    gain = (not e.partial) and e.gain or nil,
-    time = (not e.partial) and e.timeProposed or nil, locked = same and m.locked or false, path = e.path, text = e.text,
+    gain = e.gain, time = e.timeProposed, locked = same and m.locked or false, path = e.path, text = e.text,
     signature = e.signature,
     origin = e.origin, carId = e.carId, family = e.family }
   -- vos temps réels avec elle (09/11/2026) : même setup déjà en mémoire, les siens (les tours de ce lancement y sont déjà) ;
@@ -4760,38 +4785,20 @@ local function refineValidate(r, e)
     entry.best, entry.mean, entry.laps = m.best, m.mean, m.laps
   else
     local f = e.family and app.recorder.laps.family[Recorder.bestKey(e.family, e.bucket)]
-    if f and e.group == 'course' and (f.raceCount or 0) > 0 then
-      entry.mean, entry.laps = f.raceSum / f.raceCount, f.raceCount
-    elseif f and e.group == 'course' and (f.count or 0) > 0 then
-      entry.mean, entry.laps = f.sum / f.count, f.count
+    local n, sum = app.Memory.pace(f)
+    if f and e.group == 'course' and n > 0 then
+      entry.mean, entry.laps = sum / n, n
     elseif f and e.group ~= 'course' then
-      entry.best = minTime(f.acBest, f.best)
+      entry.best = minTime(app.Memory.best(f), f.best)
     end
   end
   memoryPut(entry)
   queueBackupCleanup()
   -- 1.5.3 (décisions de Vincent du 02/11/2026) : « Valider » met toujours la version gardée dans la voiture (après l'essai
   -- avec des effets refusés, ou validée sans essai) : l'affinage repart d'elle et vos tours la jugent
-  local liveText = app.currentSetupText()
-  local live = liveText and setupValues(liveText) or nil
-  local keptValues = setupValues(e.text)
-  local inCarSame = live ~= nil and sameSetup(live, keptValues)
-  -- répartition de freinage et niveaux d'aide, hors de sameSetup : comparés au setup que SetupLab a mis dans la voiture
-  -- (version dans la voiture ; les aides du jeu peuvent remplacer les niveaux lus), sinon à la voiture ; une répartition
-  -- changée en roulant n'est pas une raison de recharger
-  local inCar = r.driven == e.version
-  local loadedRec = app.lastLoadKind and app.loaded[app.lastLoadKind]
-  local ref = inCar and loadedRec and loadedRec.values or live
-  for _, name in ipairs({ 'FRONT_BIAS', 'ABS', 'TRACTION_CONTROL' }) do
-    local want, has = keptValues[name], ref and ref[name]
-    if inCarSame and want ~= nil and has ~= nil and want ~= has
-        and (name ~= 'FRONT_BIAS' or not inCar or (live and live.FRONT_BIAS == has)) then
-      inCarSame = false
-    end
-  end
-  local loadIt = not inCarSame
+  local loadIt = not app.Loader.ready(host, app.currentSetupText(), e.text)
   local validated = 'v' .. e.version .. ' validée et enregistrée : ' .. e.file .. ' ; setup de référence ('
-    .. memoryTitle(entry) .. ') gardé en mémoire pour ce circuit. '
+    .. memoryTitle(entry) .. (app.commitMemory(entry) and ') gardé en mémoire pour ce circuit. ' or ') pour cette séance. ')
   if loadIt and raceRunning() then
     -- course en cours (demande de Vincent du 05/11/2026) : rien dans la voiture avant l'arrivée
     app.ui.message = validated .. 'Course en cours : rien n\'est chargé avant l\'arrivée ; elle servira à votre prochaine '
@@ -4811,6 +4818,11 @@ local function refineValidate(r, e)
     log('INFO', 'memory', validated .. (requested and 'Elle va dans la voiture.'
       or (app.loadNote and app.loadNote.text or 'Chargement refusé.')))
   else
+    -- L'essai peut déjà avoir rejoint la Corbeille. La nouvelle référence vient d'être vérifiée
+    -- dans la voiture et sur disque. La suite doit désigner ce fichier, jamais le nom de l'essai.
+    app.loaded[r.kind] = { values = setupValues(e.text), name = e.file, family = e.family }
+    app.lastLoadKind, r.driven, e.trialInCar = r.kind, e.version, nil
+    app.inCar = nil
     app.ui.message = validated .. 'Elle est dans la voiture : l\'affinage repart d\'elle.'
     log('INFO', 'memory', app.ui.message)
   end
@@ -4821,28 +4833,33 @@ end
 local function refineReject(r, e)
   local key = e.group .. '|' .. e.bucket
   local m = app.memory[key]
-  if m and m.locked and m.signature == e.signature then
+  if m and m.locked and (m.file == e.file or m.text == e.text) then
     app.ui.message = 'v' .. e.version .. ' est le setup figé (' .. memoryTitle(m) .. ') : le déverrouiller d\'abord.'
     return
   end
-  e.status = 'écartée'
+  -- Un refus retire la validation même si le disque conserve le fichier (copie manuelle ou CSP ancien).
+  if r.kind == 'quali' and e.file and e.hash then app.forgetValidation(e.file, e.hash) end
+  e.status, e.preview, e.snapshot, e.originalView = 'écartée', nil, nil, nil
   r.waiting = nil
-  r.rejected[e.signature] = true
+  r.rejected[app.Refine.key(e.text, e.bucket, e.signature)] = true
+  if e.trial then r.rejected[app.Refine.key(e.trial.text, e.bucket, e.trial.signature)] = true end
   if r.choice == e.version then r.choice = nil end
   -- son fichier, écrit à sa validation, part à la Corbeille voiture arrêtée (réponse de Vincent du 22/10/2026) ;
   -- un fichier enregistré à la main reste
   -- fichier d'essai (version essayée puis refusée en entier) : à la Corbeille aussi
   if e.trial and app.written[e.trial.file] == e.trial.hash then
-    queueFileOp({ op = 'corbeille', name = e.trial.file, hash = e.trial.hash, why = 'essai de v' .. e.version .. ' non gardé' })
+    queueFileOp({ op = 'corbeille', name = e.trial.file, hash = e.trial.hash, expected = e.trial.text,
+        why = 'essai de v' .. e.version .. ' non gardé' })
     if app.saved[r.kind] and app.saved[r.kind].name == e.trial.file then app.saved[r.kind] = nil end
     e.trial = nil
   end
   local recycle = e.file ~= nil and e.ownFile == true and e.hash ~= nil
-  if recycle then queueFileOp({ op = 'corbeille', name = e.file, hash = e.hash, why = 'v' .. e.version .. ' non gardée' }) end
+  if recycle then queueFileOp({ op = 'corbeille', name = e.file, hash = e.hash, expected = e.text,
+        why = 'v' .. e.version .. ' non gardée' }) end
   -- référence validée puis écartée (après l'essai) : la référence d'avant revient, sinon plus de référence
-  if m and m.signature == e.signature then
+  if m and m.file == e.file and m.text == e.text then
     local previous = e.replaced
-    if previous and previous.signature and not r.rejected[previous.signature] then
+    if previous and previous.signature and not r.rejected[app.Refine.key(previous.text, previous.bucket, previous.signature)] then
       memoryPut(previous)
       m = previous
     else
@@ -4851,14 +4868,19 @@ local function refineReject(r, e)
       m = nil
     end
   end
-  local back = m and m.text and m.signature and not r.rejected[m.signature] and m or nil
+  if e.file and app.store.dirty then
+    app.store.requested = true
+    app.storeFlush(true)
+  end
+  local back = m and m.text and m.signature and not r.rejected[app.Refine.key(m.text, m.bucket, m.signature)] and m or nil
   if back then
     setLoadTarget(r.kind, back)
-  elseif app.saved[r.kind] and app.saved[r.kind].signature == e.signature then
+  elseif app.saved[r.kind] and app.saved[r.kind].text == e.text then
     app.saved[r.kind] = nil
   end
   app.ui.message = 'v' .. e.version .. ' non gardée : ni réutilisée ni reproposée'
-    .. (recycle and (' (son fichier ' .. e.file .. ' part à la Corbeille dès que la voiture est arrêtée).')
+    .. (recycle and not Exporter.hasBin(host) and (' ' .. app.filesNote)
+      or recycle and (' (son fichier ' .. e.file .. ' part à la Corbeille dès que la voiture est arrêtée).')
       or (e.file and (' (son fichier ' .. e.file .. ' reste : enregistré à la main).') or ' (jamais enregistrée).'))
     .. (back and (' Setup de référence à charger au stand : ' .. back.file .. '.') or ' Aucun setup de référence validé.')
     .. (r.driven == e.version and ' Elle est encore dans la voiture.'
@@ -4873,7 +4895,7 @@ local function refineReject(r, e)
       if not (okB and type(text) == 'string' and Util.hashString(text) == before.hash) then before = nil end
     end
     -- mêmes valeurs que la référence : son propre fichier (l'affinage sait qu'il repart d'elle), pas sa copie
-    if before and back and back.text and sameSetup(setupValues(before.text), setupValues(back.text), true) then before = nil end
+    if before and back and before.text == back.text then before = nil end
     if before then
       app.written[before.file] = before.hash; app.writtenGen = app.writtenGen + 1
       setLoadTarget(r.kind, before)
@@ -4882,10 +4904,10 @@ local function refineReject(r, e)
   end
 end
 
--- Essayer (décision de Vincent du 26/10/2026 : « il propose un setup, l'utilisateur essaye ce setup ») : le setup
--- proposé entier est écrit dans un fichier d'essai (…_vN_essai), à charger au stand ; après l'essai, chaque effet est
--- gardé ou refusé, puis « Valider » enregistre la version avec les effets gardés.
+-- Essayer charge exactement la sélection affichée, après contrôle du modèle et du fichier.
 local function refineTry(r, e)
+  local expired = app.expired(r.kind, e, true) or app.setupProblem(e.text, e.disc)
+  if expired then app.ui.message = expired return end
   if e.status ~= nil and e.status ~= 'essai' then
     app.ui.message = 'v' .. e.version .. ' : déjà ' .. tostring(e.status) .. '.'
     return
@@ -4895,21 +4917,36 @@ local function refineTry(r, e)
       .. 'pour votre prochaine course.'
     return
   end
-  if e.trial == nil or app.written[e.trial.file] ~= e.trial.hash then
+  local selected, why = keptSetup(e)
+  if not selected then app.ui.message = why return end
+  local reusable = e.trial and app.written[e.trial.file] == e.trial.hash and Exporter.intact(host, e.trial)
+  if not reusable or e.trial.text ~= selected.text then
     if app.inert then
       app.ui.message = 'Essai impossible : ' .. app.inert
       return
     end
-    local w = Exporter.writeNew(host, fileBase(r.kind, e.bucket) .. '_v' .. e.version .. '_' .. fileWords().trial, e.text)
+    local name = fileBase(r.kind, e.bucket) .. '_v' .. e.version .. '_' .. fileWords().trial
+    local w = Exporter.writeNew(host, name, selected.text)
     if not w.ok then
       app.ui.message = 'v' .. e.version .. ' : essai impossible, écriture refusée (' .. tostring(w.reason) .. ').'
       return
     end
-    local hash = Util.hashString(e.text)
+    local hash = Util.hashString(selected.text)
     app.written[w.name] = hash; app.writtenGen = app.writtenGen + 1
-    e.trial = { file = w.name, path = w.path, hash = hash, text = e.text, signature = e.signature, family = e.family,
-      bucket = e.bucket, origin = e.origin, carId = e.carId }
-    if e.known then rememberSetup(e.signature, e.known) end
+    if reusable and e.trial.file ~= w.name then
+      queueFileOp({ op = 'corbeille', name = e.trial.file, hash = e.trial.hash, expected = e.trial.text,
+        why = 'essai remplacé' })
+    end
+    if e.trial and e.trial.text ~= selected.text and r.driven == e.version then r.driven = nil end
+    e.trial = { file = w.name, path = w.path, hash = hash, text = selected.text, signature = selected.signature, view = e.view,
+      family = selected.family, bucket = e.bucket, origin = e.origin, carId = e.carId, conditions = e.conditions, inputs = e.inputs }
+    if selected.all and e.known then
+      rememberSetup(e.signature, e.known)
+    elseif not selected.all and e.preview and e.preview.result then
+      rememberSetup(selected.signature, { label = 'réglages gardés', predicted = e.view.timeProposed,
+        setup = physicalSetup(e.disc, selected.deltas, selected.compoundSlot), compoundIndex = selected.compoundIndex,
+        factors = e.view.factorsUsed })
+    end
   end
   e.status = 'essai'
   setLoadTarget(r.kind, e.trial)
@@ -4927,17 +4964,18 @@ local function effectToggle(version, key, keep)
   local r = app.refine
   local e = r and refineEntry(r, version)
   if not (e and (e.status == nil or e.status == 'essai')) then return end
-  for _, g in ipairs(e.groups or {}) do
-    local whole = key == '*' or g.key == key
-    g.keep = true
-    for _, item in ipairs(g.items) do
-      if whole or item.key == key then item.keep = keep == true end
-      g.keep = g.keep and item.keep
-    end
+  local before = keptCount(e)
+  app.Refine.toggle(e, key, keep)
+  if before == keptCount(e) then return end
+  local q, saved = app[r.kind], app.saved[r.kind]
+  if q and q.decision == e then
+    if saved and (saved.text == e.text or (e.preview and saved.text == e.preview.text)) then app.saved[r.kind] = nil end
+    q.saveStatus, q.saved = nil, nil
   end
   local kept, n = keptCount(e)
   app.ui.message = 'v' .. e.version .. ' : ' .. kept .. ' réglage' .. (kept > 1 and 's' or '') .. ' gardé'
     .. (kept > 1 and 's' or '') .. ' sur ' .. n .. '.'
+  app.updateSelection(r, e)
 end
 
 local function refineJudge(version, verdict)
@@ -4947,7 +4985,10 @@ local function refineJudge(version, verdict)
     app.ui.message = 'Version v' .. tostring(version) .. ' introuvable.'
     return
   end
-  if verdict == 'valider' then
+  if (verdict == 'valider' or verdict == 'essayer') and keptCount(e) > 0 then
+    if not app.preview(r, e, { refineJudge = { version = version, verdict = verdict } }) then return end
+  end
+  if verdict == 'valider' or (verdict == 'essayer' and keptCount(e) == 0) then
     local kept = keptCount(e)
     if kept == 0 then
       app.ui.message = 'v' .. e.version .. ' : aucun réglage gardé ; « Recommencer » pour ne pas la garder.'
@@ -4972,14 +5013,20 @@ end
 -- Figer (cadenas) : la référence de la séance et de l'état de piste est verrouillée, gardée en mémoire et
 -- proposée au chargement ; l'affinage de ce genre s'arrête.
 local function lockEntry(m, kind)
+  if not Exporter.intact(host, m) or app.setupProblem(m.text) then
+    app.ui.message = 'Fichier modifié. Actualisez la mémoire du circuit.'
+    return false
+  end
   m.locked = true
   memoryPut(m)
   local r = app.refine
   if r and r.active and r.kind == kind then refineStop() end
   if m.text and m.signature then setLoadTarget(kind, m) end
-  app.ui.message = 'Setup figé : ' .. m.file .. ' (' .. memoryTitle(m) .. '), gardé en mémoire pour ce circuit et proposé à '
-    .. 'chaque visite. Affinage arrêté pour cette séance ; « Déverrouiller » pour reprendre.'
+  local scope = app.commitMemory(m) and 'gardé en mémoire pour ce circuit et proposé à chaque visite.' or 'pour cette séance.'
+  app.ui.message = 'Setup figé : ' .. m.file .. ' (' .. memoryTitle(m) .. '), ' .. scope
+    .. ' Affinage arrêté pour cette séance ; « Déverrouiller » pour reprendre.'
   log('INFO', 'memory', app.ui.message)
+  return true
 end
 
 local function refineLock(version)
@@ -4997,6 +5044,7 @@ local function refineLock(version)
     app.ui.message = 'v' .. e.version .. ' : aucun réglage gardé ; « Recommencer » pour ne pas la garder.'
     return
   end
+  if not app.preview(r, e, { refineLock = version }) then return end
   local m = refineValidate(r, e)
   if m then lockEntry(m, r.kind) end
 end
@@ -5009,12 +5057,11 @@ local function refineChoose(version, lock)
   local e = refineEntry(r, version)
   if lock then
     local m = e and app.memory[e.group .. '|' .. e.bucket]
-    if not (m and m.signature == e.signature) then
+    if not (m and m.file == e.file and m.text == e.text) then
       app.ui.message = 'Rien à figer : v' .. version .. ' n\'est plus la référence de cette séance.'
       return
     end
-    r.choice = nil
-    lockEntry(m, r.kind)
+    if lockEntry(m, r.kind) then r.choice = nil end
     return
   end
   r.choice = nil
@@ -5033,6 +5080,7 @@ local function memoryLock(key, locked)
   end
   m.locked = false
   memoryPut(m)
+  app.commitMemory(m)
   app.ui.message = 'Setup déverrouillé (' .. memoryTitle(m) .. ') : ' .. (app.auto and 'l\'affinage automatique reprend.'
     or 'cocher « SetupLab actif » pour reprendre l\'affinage automatique.')
   log('INFO', 'memory', app.ui.message)
@@ -5049,10 +5097,27 @@ local function memoryLoad(key)
   requestLoad(kind, 'memory')
 end
 
--- Départ de la course (1.5.3, décision de Vincent du 02/11/2026) : vos setups de qualification de SetupLab du dossier ;
--- chargeables en un clic ceux que SetupLab a écrits (validés, cette séance ou une précédente) ; les autres se chargent
--- depuis le menu de setup d'AC. Liste { file, version, loadable, inCar }, la version la plus haute d'abord.
+-- Le chargement peut être accepté avant que les valeurs de la voiture changent.
+function app.setupWait()
+  if app.loadCheck then return app.Loader.waiting(app.loadCheck) end
+  local r = app.refine
+  if r and r.active and (r.needsDiscovery or r.raceSource) then return 'Découverte en cours…' end
+  return nil
+end
+
+-- Lors d'une relecture, le résumé peut garder la liste précédente. Aucune action ne doit en partir.
+function app.raceWaiting()
+  if app.inert then return app.inert end
+  local checking = app.setupWait()
+  if checking then return checking end
+  if app.discoveryState == 'failed' then return 'Découverte interrompue : ' .. tostring(app.discoveryError) end
+  if app.discoveryState ~= 'done' or not app.discovery then return 'Découverte en cours…' end
+  return nil
+end
+
+-- Le menu ne propose que les versions dont la validation et la provenance sont vérifiées.
 local function raceChoices()
+  if app.raceWaiting() then return {} end
   local inCar = qualiInCar()
   local list = {}
   for _, f in ipairs(qualiFiles()) do
@@ -5072,8 +5137,9 @@ app.raceChoices = raceChoices
 -- « Partir de la qualif vN » : elle va dans la voiture (un clic) et l'affinage de la course démarre ; déjà dans la voiture :
 -- l'affinage démarre. Renvoie vrai si l'affinage de la course doit démarrer.
 local function raceFrom(file)
-  if app.discoveryState ~= 'done' or app.discovery == nil then
-    app.ui.message = 'Départ de la course impossible : découverte en cours.'
+  local waiting = app.raceWaiting()
+  if waiting then
+    app.ui.message = waiting
     return false
   end
   local choice
@@ -5084,10 +5150,8 @@ local function raceFrom(file)
     app.ui.message = 'Départ de la course impossible : ' .. tostring(file) .. ' n\'est plus dans le dossier des setups.'
     return false
   end
-  if choice.inCar then return true end
   if not choice.loadable then
-    app.ui.message = 'Chargez ' .. tostring(file) .. ' depuis le menu de setup d\'AC : SetupLab le reconnaît et la course part '
-      .. 'de lui.'
+    app.ui.message = 'Version non validée pour ce tracé et cet état de piste.'
     return false
   end
   local d = app.discovery
@@ -5095,10 +5159,12 @@ local function raceFrom(file)
   local path = folder and (folder .. '/' .. file)
   local ok, text = false, nil
   if path then ok, text = Util.call(Util.get(host.io, 'load'), path) end
-  if not (ok and type(text) == 'string' and Util.hashString(text) == choice.hash and d and d.setup) then
+  if not (ok and type(text) == 'string' and Util.hashString(text) == choice.hash and d and d.setup)
+      or app.setupProblem(text, d) then
     app.ui.message = 'Chargement impossible : ' .. tostring(file) .. ' a changé depuis sa validation.'
     return false
   end
+  if choice.inCar and app.Loader.ready(host, app.currentSetupText(), text) then return true end
   setLoadTarget('quali', { file = file, path = path, text = text, hash = choice.hash, origin = 'memory',
     bucket = app.wet and app.wet.state or 'sec', signature = (fileSignatures(d, setupValues(text))) })
   requestLoad('quali', 'memory')
@@ -5121,7 +5187,7 @@ local function startChoose(kind, mode)
       app.ui.message = 'Setup par défaut impossible : ' .. tostring(values) .. '.'
       return
     end
-    -- même setup par défaut déjà écrit par SetupLab (fichier intact, mêmes crans ; le carburant peut différer) : réutilisé
+    -- Réutilisation du fichier par défaut uniquement si le carburant et toutes les autres sections sont identiques.
     local hash = Util.hashString(text)
     local w = nil
     local folder = Exporter.targetFolder(host)
@@ -5129,11 +5195,7 @@ local function startChoose(kind, mode)
     if folder and app.written[same] then
       local okL, old = Util.call(Util.get(host.io, 'load'), folder .. '/' .. same)
       if okL and type(old) == 'string' and Util.hashString(old) == app.written[same] then
-        local before, equal = setupValues(old), true
-        for name, value in pairs(values) do
-          if before[name] ~= value then equal = false end
-        end
-        if equal then text, hash, w = old, app.written[same], { ok = true, name = same, path = folder .. '/' .. same } end
+        if old == text then w = { ok = true, name = same, path = folder .. '/' .. same } end
       end
     end
     w = w or Exporter.writeNew(host, fileWords().default, text)
@@ -5151,6 +5213,10 @@ local function startChoose(kind, mode)
       app.ui.message = 'Départ impossible : aucune référence validée sur ce circuit.'
       return
     end
+    if not Exporter.intact(host, m) or app.setupProblem(m.text) then
+      app.ui.message = 'Fichier modifié. Actualisez la mémoire du circuit.'
+      return
+    end
   end
   -- un nouveau départ : vos retouches gardées et le setup chargé d'avant ne comptent plus ; un chargement en attente non
   -- plus ; les fichiers d'essai de l'affinage d'avant (versions jamais validées) partent à la Corbeille
@@ -5159,7 +5225,7 @@ local function startChoose(kind, mode)
   local old = app.refines[kind]
   for _, e in ipairs(old and old.history or {}) do
     if e.version and e.status == 'essai' and e.trial and app.written[e.trial.file] == e.trial.hash then
-      queueFileOp({ op = 'corbeille', name = e.trial.file, hash = e.trial.hash,
+      queueFileOp({ op = 'corbeille', name = e.trial.file, hash = e.trial.hash, expected = e.trial.text,
         why = 'essai de v' .. e.version .. ' abandonné (nouveau départ)' })
     end
   end
@@ -5167,15 +5233,17 @@ local function startChoose(kind, mode)
   if kind ~= sessionKind() then app.manualKind = kind end
   -- audit F02 (ET06) : « déjà dans la voiture » se juge sur les crans lus maintenant, pas sur la découverte (qui peut
   -- dater d'avant une retouche au menu d'AC)
-  local live = (mode == 'default' or mode == 'reference') and liveSignature() or nil
+  local live = (mode == 'default' or mode == 'reference') and app.currentSetupText() or nil
   if mode == 'default' then
     setLoadTarget(kind, rec)
-    app.start[kind] = { mode = 'default', signature = rec.signature, file = rec.file, ready = rec.signature == live }
+    app.start[kind] = { mode = 'default', signature = rec.signature, file = rec.file, text = rec.text,
+      ready = app.Loader.ready(host, live, rec.text) }
     app.ui.message = 'Départ : setup par défaut de la voiture, écrit dans ' .. rec.file .. ' ; il va dans la voiture ('
       .. loadPlace() .. ', menu de setup ouvert) et l\'affinage ' .. label .. ' partira de lui.'
   elseif mode == 'reference' then
     setLoadTarget(kind, m)
-    app.start[kind] = { mode = 'reference', signature = m.signature, file = m.file, ready = m.signature == live }
+    app.start[kind] = { mode = 'reference', signature = m.signature, file = m.file, text = m.text,
+      ready = app.Loader.ready(host, live, m.text) }
     app.ui.message = 'Départ : votre référence ' .. m.file .. (app.start[kind].ready and ', déjà dans la voiture.'
       or (' ; elle va dans la voiture (' .. loadPlace() .. ', menu de setup ouvert) et l\'affinage partira d\'elle.'))
   else
@@ -5215,7 +5283,7 @@ end
 -- SetupLab actif : affinage du genre de la séance, sauf setup figé pour cette séance et cet état de piste ;
 -- nouvelle séance (essai -> qualification -> course) : l'affinage suit le genre.
 local function autoTick()
-  if not app.auto or app.inert or app.discoveryState ~= 'done' then return end
+  if not app.auto or app.inert or app.discoveryState ~= 'done' or app.setupWait() then return end
   -- nouvelle séance lue mais pas encore confirmée (deuxième relecture du contexte) : rien avant sa découverte, sinon
   -- l'affinage de la nouvelle séance partirait sur l'ancienne découverte, avec la clé de l'ancienne séance
   if app.pendingSessionKey or (app.context and app.context.conditionsKey and app.context.conditionsKey ~= app.conditionsKey) then
@@ -5255,10 +5323,11 @@ local function applySetting(key, value)
       local editable = {}
       for _, name in ipairs(Config.EDITABLE) do editable[name] = app.settings[name] end
       Store.put(app.store, 'settings', editable)
+      app.store.requested = true
       log('INFO', 'setting', def.label .. ' : ' .. tostring(valid))
       -- mode en ligne : changé même en pause (seule exception), écrit tout de suite et pris en compte dès l'image suivante
       if key == 'onlineActive' then
-        app.storeFlush(true)
+        app.storeFlush(true, true)
         app.nextContextAt = 0
       end
     end
@@ -5271,7 +5340,7 @@ app.loadTick = loadTick
 -- Calcul en attente de la découverte : lancé à sa fin, fenêtres ouvertes ou non (audit P02 du 21/12/2026 : appelé aussi
 -- par la boucle de calcul, plus seulement par l'interface).
 function app.launchPending()
-  if not (next(app.pendingComputes) and app.discoveryState ~= 'running') then return end
+  if not next(app.pendingComputes) or app.discoveryState == 'running' or app.setupWait() then return end
   local pending = app.pendingComputes
   app.pendingComputes = {}
   for _, kind in ipairs({ 'quali', 'race' }) do
@@ -5285,7 +5354,54 @@ end
 
 local function handleIntents(intents)
   app.uiDrawFrame = app.frameNo or 0
+  if next(intents) == nil then
+    if app.loadCheck then loadTick() end
+    if next(app.pendingComputes) then app.launchPending() end
+    return
+  end
+  if intents.setting or intents.raceLaps ~= nil or intents.memoryLock or intents.refineChoice or intents.start
+    or intents.refineLock or intents.refineJudge or intents.effect or intents.updateApply or intents.copyReport
+    or intents.copyLap or intents.updateCopyLink or intents.openURL then
+    local reason = Exporter.replayBlocker(host, true)
+    if reason then
+      app.ui.message = 'Indisponible : ' .. reason
+      return
+    end
+  end
+  if intents.setting and (not app.inert or intents.setting.key == 'onlineActive') then
+    applySetting(intents.setting.key, intents.setting.value)
+    app.invalidate('quali')
+    app.invalidate('race')
+  end
+  if intents.raceLaps ~= nil then
+    local n = tonumber(intents.raceLaps)
+    if n and n >= 1 and n <= K.raceMaxLaps and n == math.floor(n) then
+      app.raceLaps = n
+      app.invalidate('race')
+      app.clearDistanceNotice()
+      app.raceLapsTyped = true
+      local key = storeKey('rlaps', app.discovery)
+      app.raceLapsKey = key
+      local pending = key and Store.put(app.store, key, { laps = n }, stamp())
+      app.store.requested = pending
+      if pending then app.storeFlush(true) end
+      app.showDistanceNotice()
+    else
+      app.ui.message = 'Nombre de tours de course refusé : entier de 1 à ' .. K.raceMaxLaps .. '.'
+    end
+  end
+  local checking, before = app.setupWait(), app.loadCheck
   loadTick()
+  if (checking or app.setupWait()) and (intents.raceStart or intents.qualiStart or intents.refineStart or intents.start) then
+    -- Après confirmation, un passage à l'autre mode emporte la relecture. Aucun calcul avant sa fin.
+    -- Une demande de chargement en cours ou liée à un fichier de départ ne peut pas être remplacée ainsi.
+    local r = app.refine
+    if before or not (r and r.active and r.needsDiscovery and not r.raceSource and r.kind ~= intents.refineStart) then
+      intents.refineStart = nil
+    end
+    intents.raceStart, intents.qualiStart, intents.start = nil, nil, nil
+    app.ui.message = app.setupWait() or app.ui.message
+  end
   app.launchPending()
   if intents.rediscover and not app.inert then
     -- relancée à la demande : tout est relu (fichiers de la voiture, ligne IA)
@@ -5295,8 +5411,9 @@ local function handleIntents(intents)
   end
   if intents.saveCopy then saveCopy() end
   if intents.storeReset then
-    if Store.reset(app.store) then
-      app.ui.message = 'Mémoire de SetupLab repartie à vide (l\'ancienne, illisible par cette version, est remplacée).'
+    if not Exporter.replayBlocker(host) and Store.reset(app.store) then
+      app.store.requested = true
+      app.ui.message = app.storeFlush(true) and 'Mémoire de SetupLab réinitialisée.' or Store.notice(app.store)
     else
       app.ui.message = 'Mémoire de SetupLab : rien à remettre à zéro.'
     end
@@ -5310,10 +5427,18 @@ local function handleIntents(intents)
   end
   -- « Reprendre ma course vN » (1.5.3) : la course validée va dans la voiture et son affinage reprend d'elle
   if intents.raceResume and not app.inert then
-    local m = app.memory[intents.raceResume]
-    memoryLoad(intents.raceResume)
-    if (app.loadCheck ~= nil and m and app.loadCheck.path == m.path) or (m and m.text and liveHasValues(setupValues(m.text))) then
-      intents.refineStart = 'race'
+    local waiting = app.raceWaiting()
+    if waiting then
+      app.ui.message = waiting
+    elseif intents.raceResume ~= 'course|' .. app.wet.state then
+      app.ui.message = 'Version non validée pour ce tracé et cet état de piste.'
+    else
+      local m = app.memory[intents.raceResume]
+      memoryLoad(intents.raceResume)
+      if (app.loadCheck ~= nil and m and app.loadCheck.path == m.path)
+          or (Exporter.intact(host, m) and app.Loader.ready(host, app.currentSetupText(), m.text)) then
+        intents.refineStart = 'race'
+      end
     end
   end
   -- « Calculer le setup course » (intention générique raceStart) pendant l'affinage du tour rapide : la course devient
@@ -5386,8 +5511,22 @@ local function handleIntents(intents)
   if intents.start then
     local s = intents.start
     local kind = type(s) == 'table' and s.kind or autoKind()
-    if type(s) == 'table' and s.adopt then app.adoptMemory(kind) end
-    startChoose(kind, type(s) == 'table' and s.mode or s)
+    local proceed = true
+    if type(s) == 'table' and s.adopt then
+      local unlock = intents.memoryLock
+      if unlock and unlock.locked == false then
+        local m = app.memory[unlock.key]
+        if m and m.modified and m.bucket == app.wet.state and memoryKind(m.group) == kind then
+          proceed = app.adoptMemory(kind, m)
+          intents.memoryLock = nil
+        else
+          proceed = false
+        end
+      else
+        proceed = app.adoptMemory(kind)
+      end
+    end
+    if proceed then startChoose(kind, type(s) == 'table' and s.mode or s) end
   end
   -- affinage lancé à la main depuis un onglet : il part du setup qui est dans la voiture, sauf départ déjà choisi
   if intents.refineStart then
@@ -5405,6 +5544,13 @@ local function handleIntents(intents)
     -- course demandée d'un clic : un calcul tout de suite, même en reprenant un affinage qui a déjà des versions
     local r = app.refine
     if kind == 'race' and r and r.kind == 'race' and r.active and not intents.raceSession then
+      if app.loadCheck and (intents.raceFrom or intents.raceResume) then
+        app.loadCheck.raceStart = r
+        Util.schedulerCancel(app.scheduler, 'race')
+        app.pendingComputes.race, app.race = nil, nil
+        r.phase, r.waiting = 'tours', nil
+        app.ui.message = app.Loader.waiting(app.loadCheck)
+      end
       r.forceNext, r.due, r.nextAt = true, true, nil
     end
     if kind == 'race' and intents.raceSession and r and r.kind == 'race' and r.active and raceIn() then
@@ -5413,23 +5559,11 @@ local function handleIntents(intents)
       log('INFO', 'refine', app.ui.message)
     end
   end
-  if intents.refineJudge then refineJudge(intents.refineJudge.version, intents.refineJudge.verdict) end
   if intents.effect then effectToggle(intents.effect.version, intents.effect.key, intents.effect.keep) end
+  if intents.refineJudge then refineJudge(intents.refineJudge.version, intents.refineJudge.verdict) end
   -- nombre de tours de la course (garde de course), gardé pour ce circuit
-  if intents.raceLaps ~= nil then
-    local n = tonumber(intents.raceLaps)
-    if n and n >= 1 and n <= K.raceMaxLaps and n == math.floor(n) then
-      app.raceLaps = n
-      -- saisi pendant une séance de course : il remplace celui de la séance jusqu'à la séance suivante
-      if raceSession() then app.raceLapsTyped = app.conditionsKey end
-      local key = storeKey('rlaps', app.discovery)
-      if key then Store.put(app.store, key, { laps = n }, stamp()) end
-      app.ui.message = 'Course : ' .. n .. ' tours, gardés pour ce circuit.'
-    else
-      app.ui.message = 'Nombre de tours de course refusé : entier de 1 à ' .. K.raceMaxLaps .. '.'
-    end
-  end
-  if intents.raceRefLoad then
+
+  if intents.raceRefLoad and not app.raceWaiting() then
     local _, key = raceReference()
     if key then memoryLoad(key) end
   end
@@ -5445,22 +5579,26 @@ local function handleIntents(intents)
   if intents.updateApply and canApply and not (carAtPit() and carStopped()) then
     app.ui.message = 'Mise à jour : au stand, voiture arrêtée (CSP recharge SetupLab juste après).'
   elseif intents.updateApply and canApply then
-    -- rien de perdu au rechargement : le stockage est écrit d'abord
-    app.storeFlush(true)
+    -- Avant un rechargement, conserver les décisions en attente si le stockage est accessible.
+    if app.store.value and app.store.dirty and not app.storeFlush(true) then
+      app.ui.message = Store.notice(app.store) or 'Sauvegarde en attente.'
+      return
+    end
     local okA, appDir = Util.call(Util.get(host.ac, 'getFolder'), Util.get(Util.get(host.ac, 'FolderID'), 'ScriptOrigin'))
     local okT, tempDir = Util.call(Util.get(host.ac, 'getFolder'), Util.get(Util.get(host.ac, 'FolderID'), 'AppDataTemp'))
     local version = app.updater.info and app.updater.info.version
     log('INFO', 'update', 'Mise à jour vers ' .. tostring(version) .. ' : téléchargement')
     Updater.apply(app.updater, host, { app = okA and appDir or nil, temp = okT and tempDir or nil,
       canWrite = function()
-        -- audit MA01 : un replay commencé pendant le téléchargement bloque aussi l'installation
+        if app.released then return false, 'état de la séance illisible' end
         local replay = Exporter.replayBlocker(host)
         if replay then return false, replay .. ' : réessayez au stand, voiture arrêtée' end
         return carAtPit() and carStopped(), nil
       end }, Config.version,
       function(ok, why, mixed)
         if ok then
-          app.ui.message = 'Mise à jour ' .. tostring(version) .. ' installée : CSP recharge SetupLab, qui revient en veille.'
+          app.ui.message = app.updater.restartHint
+            or 'Mise à jour ' .. tostring(version) .. ' installée : CSP recharge SetupLab, qui revient en veille.'
           log('INFO', 'update', app.ui.message)
           local failed = app.updater.staleFailed
           if failed and #failed > 0 then
@@ -5475,8 +5613,8 @@ local function handleIntents(intents)
       end)
   end
   if intents.updateCopyLink and app.updater.info then
-    local okC = Util.call(Util.get(host.ac, 'setClipboardText'), app.updater.info.page)
-    app.ui.message = okC and 'Lien de la page de la mise à jour copié.' or 'Copie du lien impossible.'
+    local okC, copied = host.clipboard(app.updater.info.page)
+    app.ui.message = okC and copied ~= false and 'Lien de la page de la mise à jour copié.' or 'Copie du lien impossible.'
   end
   -- section « WHK Racing » (2.0.5) : navigateur ouvert sur un clic, voiture arrêtée, adresses de Config.whk seulement ;
   -- sans os.openURL, le lien est copié
@@ -5486,11 +5624,11 @@ local function handleIntents(intents)
       log('WARN', 'ui', 'Lien refusé : ' .. tostring(url))
     elseif not carStopped() then
       app.ui.message = 'Liens : voiture arrêtée seulement.'
-    elseif Util.call(host.openURL, url) then
+    elseif host.openPage(url) then
       app.ui.message = 'Lien ouvert dans votre navigateur.'
     else
-      local okC = Util.call(Util.get(host.ac, 'setClipboardText'), url)
-      app.ui.message = okC and 'Ouverture du navigateur impossible : lien copié, à coller dans votre navigateur.'
+      local okC, copied = host.clipboard(url)
+      app.ui.message = okC and copied ~= false and 'Ouverture du navigateur impossible : lien copié, à coller dans votre navigateur.'
         or 'Ouverture du navigateur impossible.'
     end
   end
@@ -5501,7 +5639,7 @@ local function handleIntents(intents)
   end
   -- un clic (1.5.3)
   if intents.load then requestLoad(intents.load) end
-  if intents.setting then applySetting(intents.setting.key, intents.setting.value) end
+
   if intents.validate then
     if not startValidation(intents.validate) then
       app.ui.message = 'Validation en jeu (§14.1) : 1. un tour propre avec le setup d\'origine ; 2. enregistrer le setup '
@@ -5513,7 +5651,7 @@ local function handleIntents(intents)
       app.ui.message = app.discoveryState == 'done' and 'Rapport en cours de préparation, réessayer dans un instant.'
         or 'Aucun rapport : la découverte n\'est pas terminée.'
     else
-      local ok, result = Util.call(Util.get(host.ac, 'setClipboardText'), app.report)
+      local ok, result = host.clipboard(app.report)
       if ok and result ~= false then
         app.ui.message = 'Rapport copié dans le presse-papiers (' .. #app.report .. ' caractères'
           .. (app.reportTruncated and ', tronqué' or '') .. ').'
@@ -5582,6 +5720,11 @@ local function tick(source, dt)
   end
   app.otherSourceCalls = 0
   local perf = app.perf
+  if app.inert or not app.clock then
+    perf.window = nil
+  elseif (app.frameNo or 0) > 0 then
+    Util.noteFrame(perf, frameCost, app.contextKey, app.conditionsKey, app.companionUsing == true)
+  end
   perf.lastMs = frameCost
   perf.avgMs = Util.ema(perf.avgMs, frameCost, K.perfEmaAlpha)
   if frameCost > perf.maxMs then perf.maxMs = frameCost end
@@ -5655,9 +5798,7 @@ end
 -- contexte ne l'est qu'à 1 Hz). La fenêtre n'est pas cachée (CSP la garderait fermée si AC se fermait en replay) : rien
 -- n'est dessiné, et sans fond elle est invisible.
 local function replayNow()
-  if app.context and app.context.replay then return true end
-  local okS, sim = Util.call(Util.get(host.ac, 'getSim'))
-  return okS and (Util.get(sim, 'isReplayActive') == true or Util.get(sim, 'isReplayOnlyMode') == true) or false
+  return (app.context and app.context.replay) or not host.canPublish()
 end
 
 function script.SETUPLAB__OVERLAY(_)

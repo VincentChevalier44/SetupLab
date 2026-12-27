@@ -9,7 +9,10 @@ Usage : python -I tests/package.py            -> dist/SetupLab-<version>.zip et 
 """
 from pathlib import Path
 import hashlib
+import io
+import posixpath
 import re
+from datetime import date
 import sys
 import zipfile
 
@@ -82,12 +85,47 @@ def check_docs(version):
     first = re.search(r'^## (\S+)', (APP / 'CHANGELOG.md').read_text(encoding='utf-8'), re.M)
     if not first or first.group(1) != version:
         sys.exit(f'CHANGELOG.md : la première entrée doit être {version}')
-    for rel in ('docs/notice.html', 'docs/notice.fr.html'):
-        text = (APP / rel).read_text(encoding='utf-8')
-        ids = set(re.findall(r'\bid="([^"]+)"', text))
-        for ref in re.findall(r'href="#([^"]*)"', text):
-            if ref and ref not in ids:
-                sys.exit(f'ancre interne absente dans {rel} : #{ref}')
+
+
+def check_links(data):
+    """Les guides, journaux et images référencés localement doivent être fournis dans le paquet."""
+    pattern = re.compile(r"""(?:\]\(|\b(?:href|src)\s*=\s*['"])([^'"\s)]+)""", re.I)
+    texts = {rel: b.decode('utf-8') for rel, b in data.items() if rel.endswith(('.md', '.html'))}
+    anchors = {}
+    for rel, text in texts.items():
+        if rel.endswith('.html'):
+            ids = re.findall(r"""\bid=['"]([^'"]+)['"]""", text)
+            anchors[rel] = set(ids)
+            if len(anchors[rel]) != len(ids):
+                sys.exit(f'identifiants HTML répétés dans {rel}')
+    for rel, text in texts.items():
+        for ref in pattern.findall(text):
+            if ref.startswith(('https://', 'http://', 'mailto:', 'data:')):
+                continue
+            path, _, anchor = ref.partition('#')
+            path = path.partition('?')[0]
+            target = posixpath.normpath(posixpath.join(posixpath.dirname(rel), path)) if path else rel
+            # bannières de la page GitHub : dans le dépôt, jamais dans l'archive
+            if rel == 'README.md' and target.startswith('assets/') and (APP / target).is_file():
+                continue
+            if target not in data:
+                sys.exit(f'cible locale absente dans {rel} pour {ref}')
+            if anchor and target in anchors and anchor not in anchors[target]:
+                sys.exit(f'ancre HTML absente dans {rel} pour {ref}')
+
+
+def build_zip(data):
+    """À fichiers et compresseur identiques, les octets ne dépendent ni de la date du PC ni de l’ordre des entrées."""
+    changelog = data['CHANGELOG.md'].decode('utf-8')
+    match = re.search(r'^## \S+[^\n]*?(\d{4}-\d{2}-\d{2})', changelog, re.M)
+    day = date.fromisoformat(match.group(1)) if match else date(1980, 1, 1)
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, 'w') as archive:
+        for rel in sorted(data):
+            item = zipfile.ZipInfo('SetupLab/' + rel, (day.year, day.month, day.day, 0, 0, 0))
+            item.create_system, item.external_attr = 0, 0x20
+            archive.writestr(item, data[rel], compress_type=zipfile.ZIP_DEFLATED, compresslevel=9)
+    return buffer.getvalue()
 
 
 def check_images():
@@ -129,18 +167,28 @@ def main():
     target = DIST / f'SetupLab-{version}.zip'
     if target.exists():
         sys.exit(f'{target.name} existe déjà : jamais d\'écrasement (changer de version)')
-    rels = [path.relative_to(APP).as_posix() for path in files]
-    with zipfile.ZipFile(target, 'w', zipfile.ZIP_DEFLATED) as z:
-        for path, rel in zip(files, rels):
-            z.write(path, 'SetupLab/' + rel)
-        # liste des fichiers de la version : la mise à jour en jeu suivante retire ceux qui n'existent plus
-        z.writestr('SetupLab/files.txt', '\n'.join(sorted(rels + ['files.txt'])) + '\n')
-    with zipfile.ZipFile(target) as z:
+    # Préparer les index à partir des mêmes octets que le ZIP. Sous Windows, relire un membre durant
+    # l'écriture peut faire comparer un chemin natif et son équivalent ZIP avec des séparateurs différents.
+    data = {path.relative_to(APP).as_posix(): path.read_bytes() for path in files}
+    data['files.txt'] = ('\n'.join(sorted([*data, 'files.txt', 'files.sha256'])) + '\n').encode('utf-8')
+    data['files.sha256'] = ''.join(
+        f'{hashlib.sha256(data[rel]).hexdigest()}  {rel}\n' for rel in sorted(data)).encode('utf-8')
+    check_links(data)
+    blob = build_zip(data)
+    with zipfile.ZipFile(io.BytesIO(blob)) as z:
         names = z.namelist()
-    if any('/tests/' in n or n.endswith('.py') for n in names):
-        target.unlink()
-        sys.exit('archive refusée : banc d\'essai présent')
-    digest = hashlib.sha256(target.read_bytes()).hexdigest()
+        if len(set(name.casefold() for name in names)) != len(data):
+            sys.exit('archive refusée, conflit de noms')
+        if any('/tests/' in n or n.endswith('.py') for n in names):
+            sys.exit('archive refusée, banc d\'essai présent')
+        for rel, content in data.items():
+            if z.read('SetupLab/' + rel) != content:
+                sys.exit(f'archive refusée, relecture différente pour {rel}')
+    with target.open('xb') as stream:
+        stream.write(blob)
+    if target.read_bytes() != blob:
+        sys.exit(f'archive incomplète sur disque, vérifier {target}')
+    digest = hashlib.sha256(blob).hexdigest()
     # fichier de version lu par la mise à jour en jeu : à pousser sur main APRÈS la publication de la release.
     # Dépôt renommé SetupLab (05/11/2026) : « download= » au nouveau nom (1.5.8 et plus) ; « url= » garde l'ancien nom,
     # exigé par les versions 1.5.4 à 1.5.7 déjà installées (sinon elles ne trouveraient plus de mise à jour).
@@ -148,7 +196,7 @@ def main():
         f'version={version}\nurl=https://github.com/VincentChevalier44/ACSetupLab/releases/download/v{version}/{target.name}\n'
         f'download=https://github.com/VincentChevalier44/SetupLab/releases/download/v{version}/{target.name}\n'
         f'sha256={digest}\nsize={target.stat().st_size}\n', encoding='utf-8', newline='\n')
-    (DIST / f'SetupLab-{version}.sha256').write_text(f'{digest}  {target.name}\n', encoding='utf-8')
+    (DIST / f'SetupLab-{version}.sha256').write_text(f'{digest}  {target.name}\n', encoding='ascii', newline='\n')
     print(f'{target} : {len(names)} fichiers, {target.stat().st_size} octets, SHA-256 {digest}')
 
 

@@ -51,6 +51,7 @@
 -- moins récemment roulée évincée la première, jamais une famille de laps.protectedFamilies (famille de la découverte).
 
 local Util = require('src/util')
+local Memory = require('src/track_memory')
 local Config = require('src/config')
 local K = Config.K
 
@@ -147,9 +148,9 @@ end
 local function keep(rec, lap)
   local laps = rec.laps
   laps.last = lap
-  if not lap.valid then
+  if not lap.valid or not Memory.comparable(lap) then
     -- tour compté par AC, écarté de l'analyse : meilleur tour d'AC de sa famille seulement
-    if lap.acValid then M.keepFamily(laps, lap) end
+    if lap.acValid or M.raceLap(lap) then M.keepFamily(laps, lap) end
     return
   end
   -- tour de course en trafic ou avec un incident : jamais le meilleur tour d'un setup (calibration, validation, tour rapide)
@@ -190,7 +191,8 @@ function M.keepFamily(laps, lap)
   end
   order[#order + 1] = fkey
   if f == nil then
-    f = { best = nil, count = 0, sum = 0, traffic = 0 }
+    f = { best = nil, count = 0, sum = 0 }
+    Memory.reset(f)
     laps.family[fkey] = f
     -- éviction : jamais la famille de ce tour, ni une famille protégée (setup de départ des versions proposées)
     local protected = laps.protectedFamilies or {}
@@ -205,13 +207,9 @@ function M.keepFamily(laps, lap)
       end
     end
   end
-  -- meilleur tour d'AC de la séance (09/11/2026, comme l'onglet d'informations du jeu) : tours propres et tours comptés par
-  -- AC écartés de l'analyse ; remis à zéro à chaque nouvelle séance (M.newSession)
-  if lap.acValid and (f.acBest == nil or lap.time < f.acBest) then f.acBest = lap.time end
-  -- rythme de course (constat de Vincent du 14/11/2026 : en essai, son tour de course en trafic ne comptait pas) : tours
-  -- valides, plus les tours comptés par AC écartés pour le trafic ou un incident de pilotage, comme en séance de course
-  -- marqué pour l'affichage (relecture du 15/11/2026 : « hors analyse » mais compté dans la moyenne de course)
+  -- Une neutralisation ou une transition météo reste visible au chronomètre d'AC.
   lap.racePace = M.raceLap(lap) or nil
+  Memory.credit(f, lap, true, lap.racePace)
   if lap.racePace then
     f.raceCount, f.raceSum = (f.raceCount or 0) + 1, (f.raceSum or 0) + lap.time
     -- détail des tours de course (relecture du 15/11/2026) : aussi ceux écartés hors des règles de la course
@@ -219,22 +217,18 @@ function M.keepFamily(laps, lap)
     if traffic then f.traffic = (f.traffic or 0) + 1 end
     if lap.incident or (not lap.valid and not traffic) then f.incident = (f.incident or 0) + 1 end
   end
-  if not lap.valid then return end
+  if not lap.valid or not Memory.comparable(lap) then return end
   f.count, f.sum = f.count + 1, f.sum + lap.time
-  -- tours propres de la séance seulement (relecture du 15/11/2026 : un tour de course en trafic n'est pas un tour propre)
-  if not (lap.traffic or lap.incident) then f.sessionCount = (f.sessionCount or 0) + 1 end
   if not (lap.traffic or lap.incident) then
     -- tours propres comptés à part (relecture du 15/11/2026 : un tour en trafic ET avec incident était retiré deux fois)
     f.clean, f.cleanSum = (f.clean or 0) + 1, (f.cleanSum or 0) + lap.time
     if f.best == nil or lap.time < f.best then f.best = lap.time end
-    if f.sessionBest == nil or lap.time < f.sessionBest then f.sessionBest = lap.time end
   end
 end
 
--- Nouvelle séance : vos meilleurs tours de la séance repartent de zéro (meilleur tour d'AC, meilleur tour propre et nombre
--- de tours de la séance) ; l'analyse (meilleur tour propre, nombre, moyenne) garde tous les tours du lancement.
+-- Nouvelle séance. Les mesures historiques restent disponibles pour le modèle.
 function M.newSession(rec)
-  for _, f in pairs(rec.laps.family) do f.acBest, f.sessionBest, f.sessionCount = nil, nil, 0 end
+  for _, f in pairs(rec.laps.family) do Memory.reset(f) end
 end
 
 -- Tour terminé, avant le temps officiel : copie, validité (hors temps), conditions moyennes.
@@ -513,8 +507,9 @@ for reason in pairs(M.RACE_INCIDENTS) do M.QUALITY_REASONS[reason] = true end
 -- Tour de rythme de course (14/11/2026) : valide, ou compté par AC et écarté de l'analyse pour le trafic ou un incident de
 -- pilotage (ce qu'une séance de course garde) ; jamais un tour neutralisé, au stand ou invalidé par AC.
 function M.raceLap(lap)
-  if lap == nil or lap.neutral then return false end
-  if lap.valid then return true end
+  if not Memory.stable(lap) or lap.reason == M.NEUTRAL_REASON or lap.reason == M.WEATHER_REASON then return false end
+  -- En course, un incident marqué reste dans le rythme, même si AC invalide son chrono.
+  if lap.valid then return not lap.acInvalid or lap.incident ~= nil end
   return lap.acValid == true and (lap.reason == M.TRAFFIC_REASON or M.RACE_INCIDENTS[lap.reason] == true
     or lap.reason == 'sortie de piste' or lap.reason == 'répartition de freinage modifiée en roulant')
 end
@@ -615,14 +610,15 @@ function M.update(rec, host, now, signatureFn, context)
   local lapValid = nil
   if not crossed then lapValid = bool(car, 'isLapValid') end
   if lapValid == false then rec.acInvalid = true end
-  if bool(car, 'isInPitlane') == true then rec.acDisq = true end
+  local pitlane = bool(car, 'isInPitlane') == true
+  if pitlane then rec.acDisq = true end
   local resets = num(car, 'resetCounter')
   if resets then
     if rec.acResets == nil then rec.acResets = resets elseif resets > rec.acResets then rec.acDisq = true end
   end
   -- invalidation (la première raison est conservée) ; séance de course : incidents de pilotage gardés à part
   if rec.invalid == nil and context.raceSession then
-    if bool(car, 'isInPitlane') == true then
+    if pitlane then
       rec.invalid = 'passage par la voie des stands'
     elseif bool(car, 'isRaceFinished') == true and rec.startTime and now - rec.startTime < K.raceFinishLapWindow then
       -- arrivée vue au début du tour : tour de décélération après le drapeau ; un drapeau vu plus tard dans le tour
@@ -638,7 +634,7 @@ function M.update(rec, host, now, signatureFn, context)
   elseif rec.invalid == nil then
     if lapValid == false then
       rec.invalid = 'tour invalidé par AC'
-    elseif bool(car, 'isInPitlane') == true then
+    elseif pitlane then
       rec.invalid = 'passage par la voie des stands'
     elseif (num(car, 'wheelsOutside') or 0) > K.maxWheelsOutside then
       -- affinage de la course hors séance de course : sortie de piste gardée comme incident, comme en course
@@ -658,6 +654,14 @@ function M.update(rec, host, now, signatureFn, context)
   -- durée réelle de l'échantillon (sous 30 images/s, chaque image en est un) : bornée (reprise après une pause)
   rec.sampleDt = rec.lastSampleAt and min(max(now - rec.lastSampleAt, 0), K.recorderSampleDtMax) or 1 / K.recorderHz
   rec.lastSampleAt = now
+  -- Arrêt au stand : conserver les passages de ligne et les confirmations ci-dessus, sans étendre les
+  -- treize tableaux d'un tour déjà disqualifié. Un arrêt en piste ou sur la grille reste enregistré.
+  local v = num(car, 'speedMs')
+  if v and abs(v) * 3.6 <= K.loadMaxSpeedKmh and (pitlane or bool(car, 'isInPit') == true) then
+    rec.acDisq, rec.invalid = true, rec.invalid or 'passage par la voie des stands'
+    rec.drsPrev, rec.window.n = nil, 0
+    return finished
+  end
   -- incidents lus au rythme des échantillons (30 Hz) : assez pour un blocage de 0,3 s ; séance de course : un incident de
   -- pilotage marque le tour (le premier), une voiture replacée le rejette
   if rec.invalid == nil then
@@ -673,7 +677,6 @@ function M.update(rec, host, now, signatureFn, context)
     return finished
   end
   local p = num(car, 'splinePosition')
-  local v = num(car, 'speedMs')
   if p == nil or v == nil then return finished end
   -- trafic : dès qu'il y a d'autres voitures (context.carsCount), en ligne comme hors ligne
   if rec.invalid == nil and not rec.trafficLap then rec.invalid = traffic(rec, host, p, context) end

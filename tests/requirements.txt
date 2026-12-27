@@ -1,3 +1,5 @@
 lupa==2.8
 luaparser==4.2.0  # copie locale possible dans tests/_vendor (hors du dépôt public)
 pillow==12.2.0  # banc de mise en page : mesure du texte avec les polices de l'app (tests/fontmetrics.py)
+fonttools==4.69.1  # couverture des caractères des polices livrées (tests/tools/ui_render.py)
+psutil==7.2.2  # option --wait-cpu du banc, indépendante de la mesure du temps des scénarios

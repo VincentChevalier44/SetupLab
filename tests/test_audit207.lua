@@ -68,10 +68,14 @@ tests['AV02 mémoire d\'une version plus récente : gardée intacte, rien écrit
   T.no(Store.reset(broken), 'remise à vide réservée au format incompatible')
 end
 
-tests['AV03 replay : séance sans champs récents (CSP 0.2.11) jamais prise pour illisible'] = function()
-  T.eq(Exporter.replayBlocker({ ac = { getSim = function() return {} end } }), nil)
+tests['AV03 replay : un état absent ou illisible suspend les opérations'] = function()
+  local function session(sim) return { ac = { getSim = function() return sim end } } end
+  local missing = 'état de la séance illisible'
+  T.eq(Exporter.replayBlocker(session({})), missing)
+  T.eq(Exporter.replayBlocker(session({ isReplayActive = false })), missing)
+  T.eq(Exporter.replayBlocker(session({ isReplayActive = false, isReplayOnlyMode = false })), nil)
   local cdata = setmetatable({}, { __index = function(_, k) error('champ absent : ' .. k) end })
-  T.eq(Exporter.replayBlocker({ ac = { getSim = function() return cdata end } }), nil)
+  T.eq(Exporter.replayBlocker(session(cdata)), missing)
   T.eq(Exporter.replayBlocker({ ac = { getSim = function() return { isReplayActive = true } end } }), 'replay en cours')
   T.eq(Exporter.replayBlocker({ ac = { getSim = function() error('x') end } }), 'état de la séance illisible')
 end
@@ -122,7 +126,7 @@ tests['AV06 empreinte de la voiture : une courbe changée la change, l\'ordre de
   local missing = car(1, { 'power.lut', 'tyres.lut' })
   missing.luts['tyres.lut'] = nil
   T.ok(Datasource.fingerprint(missing) ~= a, 'courbe devenue illisible')
-  T.eq(K.modelVersion, 5)
+  T.eq(K.modelVersion, 6, 'nouvelles conditions physiques et moyennes par essieu')
 end
 
 tests['AV07 pressions gauche et droite différentes : signalées avec le résultat, en français et en anglais'] = function()

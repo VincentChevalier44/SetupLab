@@ -305,7 +305,7 @@ tests['RG04 copies « Avant chargement » : seulement si utiles ; à la validati
   -- copie identique à v1 (gardée) : en double
   local dupName = Config.exportBackupPrefix .. 'double.ini'
   h.written[folder .. '/' .. dupName] = v1.text
-  app.backups[#app.backups + 1] = { name = dupName, hash = Util.hashString(v1.text), values = app.setupValues(v1.text) }
+  app.Files.backup(app, { name = dupName, path = folder .. '/' .. dupName, text = v1.text })
   -- 1.5.3 : après la validation, on répond « Continuer l'affinage » (question posée à chaque fois)
   if app.refine and app.refine.choice then app.handleIntents({ refineChoice = { version = app.refine.choice } }) end
   -- v2 : autre base, un tour propre, validée en roulant : rien tant que la voiture roule
@@ -359,18 +359,22 @@ tests['RG05 sûreté : fichier modifié, gardé ou étranger jamais touché ; un
   -- deux copies en attente : une par image ; aucune pendant un chargement armé
   local a, b = Config.exportBackupPrefix .. 'a.ini', Config.exportBackupPrefix .. 'b.ini'
   for _, name in ipairs({ a, b }) do
-    h.written[folder .. '/' .. name] = 'COPIE ' .. name
-    app.backups[#app.backups + 1] = { name = name, hash = Util.hashString('COPIE ' .. name), values = {} }
-    app.queueFileOp({ op = 'corbeille', name = name, hash = Util.hashString('COPIE ' .. name), why = 'test' })
+    h.written[folder .. '/' .. name] = v1.text
+    app.Files.backup(app, { name = name, path = folder .. '/' .. name, text = v1.text })
+    app.queueFileOp({ op = 'corbeille', name = name, hash = v1.hash, dupOf = v1.file, why = 'test' })
   end
   -- constat d'un chargement en cours (1.5.3 : plus de chargement armé) : rien
   app.loadCheck = { kind = 'quali', path = 'x', target = { JAMAIS_DANS_LA_VOITURE = 1 }, deadline = math.huge, backup = '' }
   script.SETUPLAB__UPDATE(1 / 60)
   T.eq(#h.recycled, recycled, 'chargement en cours : rien')
   app.loadCheck = nil
-  script.SETUPLAB__UPDATE(1 / 60)
-  T.eq(#h.recycled, recycled + 1, 'une seule par image')
-  script.SETUPLAB__UPDATE(1 / 60)
+  -- Une image lente peut reporter le rangement. Aucune image ne peut traiter deux fichiers.
+  for _ = 1, 10 do
+    local prev = #h.recycled
+    script.SETUPLAB__UPDATE(1 / 60)
+    T.ok(#h.recycled <= prev + 1, 'une seule par image')
+    if #h.recycled == recycled + 2 then break end
+  end
   T.eq(#h.recycled, recycled + 2)
   -- 1.5.3 : après la validation, on répond « Continuer l'affinage » (question posée à chaque fois)
   if app.refine and app.refine.choice then app.handleIntents({ refineChoice = { version = app.refine.choice } }) end

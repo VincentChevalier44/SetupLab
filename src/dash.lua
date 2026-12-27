@@ -137,23 +137,30 @@ local function measure(role, size, s, wrap)
   return hit[1] / X.s, hit[2] / X.s
 end
 
+-- Ne mesurer la largeur que si elle sert à positionner le texte suivant.
 local function text(role, size, s, x, y, color)
-  X.S.call(role, X.ui.dwriteDrawText, s, fpx(size), vec(1, scrX(x), scrY(y)), color or X.c.light)
+  local ui = X.S.real or X.ui
+  X.S.call(role, ui.dwriteDrawText, s, fpx(size), vec(1, scrX(x), scrY(y)), color or X.c.light)
+end
+
+local function textWidth(role, size, s, x, y, color)
+  text(role, size, s, x, y, color)
   return (measure(role, size, s))
 end
 
--- texte qui revient à la ligne dans la largeur w ; renvoie sa hauteur
-local function textBox(role, size, s, x, y, w, color, dry)
+-- Le diagnostic connaît déjà la hauteur après son calcul de mise en page.
+local function textBox(role, size, s, x, y, w, color, dry, height)
   -- largeur nulle ou négative (fenêtre trop étroite) : rien, jamais un rectangle inversé pour DirectWrite (audit I01)
   if not (w and w > 0) then return 0 end
-  local _, h = measure(role, size, s, w)
+  local h = height or select(2, measure(role, size, s, w))
   if dry then return h end
-  local clipped = X.ui.dwriteDrawTextClipped
+  local ui = X.S.real or X.ui
+  local clipped = ui.dwriteDrawTextClipped
   if clipped then
-    local A = X.ui.Alignment or {}
+    local start = ui.Alignment and ui.Alignment.Start or -1
     local x1, y1 = scrX(x), scrY(y)
     X.S.call(role, clipped, s, fpx(size), vec(1, x1, y1), vec(2, x1 + math.floor(w * X.s), y1 + math.ceil(h * X.s) + 2),
-      A.Start or -1, A.Start or -1, true, color or X.c.light)
+      start, start, true, color or X.c.light)
   else
     text(role, size, s, x, y, color)
   end
@@ -204,7 +211,7 @@ end
 
 -- libellé de section : Barlow Condensed 600, capitales, gris
 local function lab(s, x, y, color, size)
-  return text('label', size or 11, up(L.t(s)), x, y, color or X.c.grey)
+  text('label', size or 11, up(L.t(s)), x, y, color or X.c.grey)
 end
 
 -- ---------------------------------------------------------------------------
@@ -317,8 +324,8 @@ end
 -- pastille de couleur et texte en mono (ligne d'état)
 local function chip(x, y, color, name, value)
   dot(x + 3, y + 7, 3, color)
-  local w = text('mono', 11, up(L.t(name)), x + 12, y, X.c.grey)
-  local w2 = text('mono', 11, L.t(value), x + 12 + w + 6, y, X.c.light)
+  local w = textWidth('mono', 11, up(L.t(name)), x + 12, y, X.c.grey)
+  local w2 = textWidth('mono', 11, L.t(value), x + 12 + w + 6, y, X.c.light)
   return 12 + w + 6 + w2
 end
 
@@ -341,6 +348,16 @@ local function messageBar(s, x, y, w, sort, dry)
   return h
 end
 
+-- État des réglages et de la mémoire, commun à tous les écrans.
+local function appMessages(app, x, cy, w)
+  if app.ui.message then cy = cy + messageBar(L.t(app.ui.message), x, cy, w, 'info') + 8 end
+  local note = app.storeNotice and app.storeNotice(app.store)
+  if note and not (app.ui.message or ''):find(note, 1, true) then
+    cy = cy + messageBar(L.t(note), x, cy, w, app.store.failed and 'error' or 'warn') + 8
+  end
+  return cy
+end
+
 -- tuile de chrono : libellé, valeur en italique très gras
 local function chrono(label, value, x, y, size, color)
   lab(label, x, y)
@@ -354,6 +371,11 @@ end
 local SESSION_SHORT = { [1] = 'Essai', [2] = 'Qualification', [3] = 'Course', [4] = 'Hotlap', [5] = 'Time attack', [6] = 'Drift',
   [7] = 'Drag' }
 
+local function gainColor(gain)
+  if math.abs(gain) < K.lapTimeEps then return X.c.grey end
+  return gain > 0 and X.c.go or X.c.danger
+end
+
 local function versionShort()
   local beta = tostring(Config.version):match('beta%.(.+)$')
   return beta and ('β' .. beta) or tostring(Config.version)
@@ -361,16 +383,23 @@ end
 
 -- ligne de séance : « Qualification · sec · air 22 °C · piste 29 °C · grip 98 % »
 local function sessionText(app)
-  local d = app.discovery
-  local parts = {}
   local name = app.context and SESSION_SHORT[app.context.sessionType]
+  local wet = app.wet and app.wet.state == 'pluie' or false
+  local c = X.U.currentWeather(app)
+  local air, road, grip = c and c.airTemp, c and c.roadTemp, c and c.roadGrip
+  local last = app.ui.sessionLabel
+  if last and last.name == name and last.lang == L.lang and last.wet == wet
+      and last.air == air and last.road == road and last.grip == grip then return last.text end
+  local parts = {}
   if name then parts[#parts + 1] = L.t(name) end
-  parts[#parts + 1] = L.t(app.wet and app.wet.state == 'pluie' and 'pluie' or 'sec')
-  local c = d and d.conditions
+  parts[#parts + 1] = L.t(wet and 'pluie' or 'sec')
+  local c = X.U.currentWeather(app)
   if c and Util.isFinite(c.airTemp) then parts[#parts + 1] = L.f('air %s °C', Util.fmt(c.airTemp, 0)) end
   if c and Util.isFinite(c.roadTemp) then parts[#parts + 1] = L.f('piste %s °C', Util.fmt(c.roadTemp, 0)) end
   if c and Util.isFinite(c.roadGrip) then parts[#parts + 1] = L.f('grip %s %%', Util.fmt(c.roadGrip * 100, 0)) end
-  return table.concat(parts, ' · ')
+  local label = table.concat(parts, ' · ')
+  app.ui.sessionLabel = { text = label, name = name, lang = L.lang, wet = wet, air = air, road = road, grip = grip }
+  return label
 end
 
 local TAB_SHORT = { ['DIAGNOSTIC'] = 'DIAG.', ['DIAGNOSTICS'] = 'DIAG.' }
@@ -389,15 +418,25 @@ local function tabsRow(tabs, x, y, w, narrow, sups)
   local items = tabItems
   for i = #tabs + 1, #items do items[i] = nil end
   for i, tab in ipairs(tabs) do
-    local visible, id = Skin.split(tab[1])
-    visible = up(L.t(visible))
+    local it = items[i]
+    if not it or it.source ~= tab[1] then
+      local label, id = Skin.split(tab[1])
+      it = { source = tab[1], label = label, id = id, button = '###tab_' .. id }
+      items[i] = it
+    end
+    local visible = up(L.t(it.label))
     if narrow then visible = TAB_SHORT[visible] or visible end
-    local tw, th = measure('button', fs, visible)
-    local sup = sups[id]
-    local it = items[i] or {}
-    items[i] = it
-    it.id, it.visible, it.tw, it.th, it.sup = id, visible, tw, th, sup
-    it.sw = sup and (pix(measure('mono', 9, sup)) + 8) or 0
+    local changed = it.scale ~= X.s or it.skin ~= X.S
+    if changed or it.visible ~= visible then
+      it.tw, it.th = measure('button', fs, visible)
+      it.visible = visible
+    end
+    local sup = sups[it.id]
+    if changed or sup ~= it.sup then
+      it.sup = sup
+      it.sw = sup and (pix(measure('mono', 9, sup)) + 8) or 0
+    end
+    it.scale, it.skin = X.s, X.S
   end
   local p = TAB_PADS[#TAB_PADS]
   for k = first, #TAB_PADS do
@@ -411,7 +450,7 @@ local function tabsRow(tabs, x, y, w, narrow, sups)
     local bw = pix(it.tw) + 2 * p + it.sw
     if cx > x and cx + bw > x + w then cx, cy = x, cy + h + 2 end
     X.ui.setCursor(vec(1, scrX(cx), scrY(cy)))
-    if X.ui.invisibleButton('###tab_' .. it.id, bsize(bw, h)) then app.ui.tab, app.ui.langMenu = it.id, nil end
+    if X.ui.invisibleButton(it.button, bsize(bw, h)) then app.ui.tab, app.ui.langMenu = it.id, nil end
     local active = app.ui.tab == it.id
     if active then
       slanted(cx, cy, cx + bw, cy + h, Skin.TAB_SLANT + 1, X.c.blue)
@@ -460,8 +499,13 @@ local function header(tabs, W, narrow)
   text('display', wordSize, 'LAB', x + wSetup, (rowH - wh) / 2, c.blue)
   X.ui.setCursor(vec(1, scrX(x), scrY((rowH - wh) / 2)))
   X.ui.invisibleButton('###brand', bsize(wSetup + measure('display', wordSize, 'LAB'), wh))
-  tip(Config.appName .. ' ' .. Config.version .. (d and d.car and ('\n' .. L.t('Voiture : ') .. tostring(d.car.id)) or '')
-    .. (d and d.trackFiles and ('\n' .. L.t('Circuit : ') .. tostring(d.trackFiles.fullId)) or ''))
+  if hovered() then
+    local car, track = d and d.car, d and d.trackFiles
+    X.U.tip(X.host, Config.appName .. ' ' .. Config.version
+      .. (car and ('\n' .. L.t('Voiture : ') .. tostring(car.name or '') .. ' (' .. tostring(car.id) .. ')') or '')
+      .. (track and ('\n' .. L.t('Circuit : ') .. tostring(track.name or '') .. ' (' .. tostring(track.fullId) .. ')') or '')
+      .. '\n' .. sessionText(app))
+  end
   x = x + wSetup + measure('display', wordSize, 'LAB') + 8
   local ver = versionShort()
   local vw, vh = measure('mono', 10, ver)
@@ -594,16 +638,14 @@ local function updateRow(x, y, w)
     textBox('bold', 13, s, x + 12, y + 9, beside and (w - 170) or (w - 24), c.light)
     local bx, by = beside and (x + w - 150) or (x + 12), beside and (y + 4) or (y + th + 14)
     if button('Mettre à jour###update_apply', bx, by, 146, 26, 'go', 13) then X.intents.updateApply = true end
-    tip('Au stand, voiture arrêtée : télécharge l\'archive de la version ' .. tostring(u.info.version) .. ' sur GitHub, '
-      .. 'vérifie sa taille et son empreinte SHA-256, puis remplace les fichiers de l\'app (les fichiers d\'avant sont remis en '
-      .. 'cas d\'échec). CSP recharge alors SetupLab, qui revient en veille ; vos réglages, votre mémoire et vos setups sont '
-      .. 'gardés.')
+    tip(Config.updateHelp)
     return h + 8
   elseif u.state == 'downloading' or u.state == 'extracting' then
     return messageBar(L.t('Mise à jour en cours : ' .. (u.state == 'downloading' and 'téléchargement' or 'installation') .. '…'),
       x, y, w, 'info') + 8
   elseif u.state == 'done' then
-    return messageBar(L.t('Mise à jour installée : CSP recharge SetupLab.'), x, y, w, 'go') + 8
+    return messageBar(L.t(u.restartHint or 'Mise à jour installée : CSP recharge SetupLab.'), x, y, w,
+      u.restartHint and 'warn' or 'go') + 8
   elseif u.state == 'failed' then
     local h = messageBar(L.t('Mise à jour impossible : ' .. tostring(u.why) .. '.'), x, y, w, u.mixed and 'error' or 'warn')
     local by = y + h + 6
@@ -666,8 +708,9 @@ local function changeRows(e, r)
   local owner = (e and e.groups) or (r and r.changes)
   if owner == nil then return {} end
   local cached = rowsCache[owner]
-  if cached and cached.lang == L.lang then return cached end
-  local rows = { lang = L.lang }
+  local verified = e and e.status == 'validée' or false
+  if cached and cached.lang == L.lang and cached.verified == verified then return cached end
+  local rows = { lang = L.lang, verified = verified }
   rowsCache[owner] = rows
   if e and e.groups then
     for _, g in ipairs(e.groups) do
@@ -677,7 +720,7 @@ local function changeRows(e, r)
         if c then
           row.name = L.t(c.var.label)
           row.from, row.to = X.U.physicalText(c.var.kind, c.from), X.U.physicalText(c.var.kind, c.to)
-          row.gain = c.contribution or 0
+          row.gain = c.contribution
           row.pending = c.atBound
           row.required = c.required
         elseif item.compound then
@@ -687,7 +730,7 @@ local function changeRows(e, r)
           row.name = L.t(item.label or item.aid or '')
           row.from, row.to = tostring(item.from), tostring(item.to)
         end
-        rows[#rows + 1] = row
+        if not verified or item.keep then rows[#rows + 1] = row end
       end
     end
   elseif r and r.changes then
@@ -705,22 +748,7 @@ end
 local function coverage(app)
   local d = app.discovery
   local space = d and d.space
-  if space == nil then return nil end
-  if d.dashCoverage == nil or M.frame - (d.dashCoverageAt or 0) > 60 then
-    d.dashCoverageAt = M.frame
-    local optimized, later, kept = 0, 0, 0
-    for _, row in ipairs(SetupSpace.statusRows(space)) do
-      if row.status == 'optimisé' then
-        optimized = optimized + 1
-      elseif row.detail and (row.detail:find('rugosité', 1, true) or row.detail:find('repère de hauteur', 1, true)) then
-        later = later + 1
-      else
-        kept = kept + 1
-      end
-    end
-    d.dashCoverage = { optimized = optimized, later = later, kept = kept }
-  end
-  return d.dashCoverage
+  return space and SetupSpace.summary(space) or nil
 end
 
 -- équilibre par vitesse de virage (virages lents, moyens, rapides : seuils du profil du circuit)
@@ -785,7 +813,7 @@ local function loadState(kind)
   local follow, color = nil, nil
   local check, test = app.loadCheck, app.loadTest
   if check and check.kind == kind then
-    follow, color = L.t('Chargement demandé : vérification du setup en cours…'), X.c.grey
+    follow, color = L.t(app.Loader.waiting(check)), X.c.grey
   elseif app.loadNote and app.loadNote.kind == kind then
     follow, color = L.t(app.loadNote.text), X.c.danger
   elseif test and test.kind == kind and not test.ok then
@@ -873,7 +901,7 @@ local function stepCard(model, kind, x, y, w, wide, dry)
     h = h + (wide and btnH or 42)
   end
   if main and main.intent and (main.intent.refineJudge or main.load) and parts then h = h + (wide and 18 or 33) end
-  if follow then h = h + 16 end
+  if follow then h = h + textBox('text', 11, follow, 0, 0, lw, nil, true) + 6 end
   if model.start then h = h + 18 end
   local rightH = wide and 14 + 15 + 46 + 12 + 15 + 28 + 14 + 18 or 0
   if picks then
@@ -958,11 +986,11 @@ local function stepCard(model, kind, x, y, w, wide, dry)
   if main and main.intent and (main.intent.refineJudge or main.load) and parts then
     cy = cy + 5
     local verb = main.load and 'Charger' or (VERBS[main.intent.refineJudge.verdict] or 'Charger')
-    local lx = x + pad + text('text', 11, L.t(verb) .. L.t(' : '), x + pad, cy, c.grey) + 4
+    local lx = x + pad + textWidth('text', 11, L.t(verb) .. L.t(' : '), x + pad, cy, c.grey) + 4
     local _, ch = conditions(parts, lx, cy, x + pad + lw - lx)
     cy = cy + ch
   end
-  if follow then text('text', 11, fitted('text', 11, follow, lw), x + pad, cy + 3, followColor or c.grey) end
+  if follow then at(textBox('text', 11, follow, x + pad, cy + 3, lw, followColor or c.grey) + 6) end
   if picks then
     -- explication à droite (large) ou dessous (étroit)
     if wide then
@@ -976,7 +1004,7 @@ local function stepCard(model, kind, x, y, w, wide, dry)
   end
   -- colonne droite : vos temps, objectif, delta, modèle
   local mine = mineNow(app, kind)
-  local gain = e and e.gain or nil
+  local gain = e and not e.expired and not e.selectionNote and e.gain or nil
   local real = vm and vm.realGain or nil
   local rx = wide and (x + w - pad - rightW) or (x + pad)
   local ry = wide and (y + 14) or (y + h - 62)
@@ -998,14 +1026,14 @@ local function stepCard(model, kind, x, y, w, wide, dry)
     end
     local half = (rightW - 10) / 2
     if real then
-      chrono('Gain réel', X.U.gainText(real), rx, ry + 72, 24, real > 0 and c.go or c.danger)
+      chrono('Gain réel', X.U.gainText(real), rx, ry + 72, 24, gainColor(real))
       chrono('Prévu', gain and X.U.gainText(gain) or '—', rx + half + 10, ry + 72, 24, c.grey)
     else
       chrono('Objectif', (mine and gain) and X.U.lapTime(mine - gain) or '—', rx, ry + 72, 24, c.best)
       chrono(kind == 'race' and 'Delta / tour' or 'Delta prévu', gain and X.U.gainText(gain) or '—', rx + half + 10, ry + 72, 24,
-        (gain and gain > 0) and c.go or c.grey)
+        (gain and gain >= K.lapTimeEps) and c.go or c.grey)
     end
-    local raceLaps = kind == 'race' and app.raceLaps or nil
+    local raceLaps = kind == 'race' and e and e.raceLaps or nil
     if gain and Util.isFinite(raceLaps) and raceLaps > 0 then
       text('text', 11, L.f('soit %s sur %s tours', X.U.gainText(gain * raceLaps), raceLaps), rx, ry + 116, c.grey)
     end
@@ -1028,11 +1056,11 @@ local function stepCard(model, kind, x, y, w, wide, dry)
     chrono(kind == 'race' and 'Moyenne' or 'Meilleur', best and X.U.lapTime(best) or '—', rx, ry, 20,
       (best and kind ~= 'race') and c.best or c.light)
     if real then
-      chrono('Gain réel', X.U.gainText(real), rx + third + 6, ry, 20, real > 0 and c.go or c.danger)
+      chrono('Gain réel', X.U.gainText(real), rx + third + 6, ry, 20, gainColor(real))
       chrono('Prévu', gain and X.U.gainText(gain) or '—', rx + 2 * (third + 6), ry, 20, c.grey)
     else
       chrono('Objectif', (mine and gain) and X.U.lapTime(mine - gain) or '—', rx + third + 6, ry, 20, c.best)
-      chrono('Delta', gain and X.U.gainText(gain) or '—', rx + 2 * (third + 6), ry, 20, (gain and gain > 0) and c.go or c.grey)
+      chrono('Delta', gain and X.U.gainText(gain) or '—', rx + 2 * (third + 6), ry, 20, (gain and gain >= K.lapTimeEps) and c.go or c.grey)
     end
   end
   return h
@@ -1058,7 +1086,8 @@ local function loadBar(kind, x, y, w, dry)
   local bw = math.min(w - 24, measure('button', 14, vis) + 44)
   local parts, follow, followColor = loadState(kind)
   local beside = w - 24 - bw >= 220
-  local h = 12 + 15 + 18 + (beside and 0 or 40) + (parts and 18 or 0) + (follow and 16 or 0) + 10
+  local followH = follow and (textBox('text', 11, follow, 0, 0, w - 24, nil, true) + 3) or 0
+  local h = 12 + 15 + 18 + (beside and 0 or 40) + (parts and 18 or 0) + followH + 10
   if dry then return h end
   rect(x, y, x + w, y + h, c.okBg)
   rect(x, y, x + 3, y + h, c.go)
@@ -1073,11 +1102,11 @@ local function loadBar(kind, x, y, w, dry)
   local cy = by + (beside and 40 or 40)
   if beside then cy = y + 50 end
   if parts then
-    local lx = px + text('text', 11, L.t('Charger') .. L.t(' : '), px, cy, c.grey) + 4
+    local lx = px + textWidth('text', 11, L.t('Charger') .. L.t(' : '), px, cy, c.grey) + 4
     local _, ch = conditions(parts, lx, cy, x + w - 12 - lx)
     cy = cy + ch + 5
   end
-  if follow then text('text', 11, fitted('text', 11, follow, w - 24), px, cy, followColor or c.grey) end
+  if follow then textBox('text', 11, follow, px, cy, w - 24, followColor or c.grey) end
   return h
 end
 
@@ -1120,15 +1149,24 @@ local function changesPanel(kind, e, r, x, y, w, dry)
   local open = editable and app.ui.modify[mkey] == true
   local narrow = w < 360
   local pw0 = w - 28
+  -- Les titres de groupe dépendent de la langue et de la police réellement chargée.
   local groupW0 = narrow and 0 or 66
+  if not narrow then
+    for _, row in ipairs(rows) do
+      if row.group ~= '' then groupW0 = math.max(groupW0, math.ceil(measure('label', 10, up(row.group))) + 8) end
+    end
+    groupW0 = math.min(groupW0, pw0 * 0.3)
+  end
   -- sélecteur « Gardé | Refusé » : 124 px, plus large si les mots le demandent (« Conservado | Rechazado », vu le 23/12/2026)
   local toggleW0 = open and math.max(124, math.ceil(math.max(measure('section', 11, up(L.t('Gardé'))),
     measure('section', 11, up(L.t('Refusé')))) + 8) * 2 + 8) or 0
   -- une ligne si nom, « à confirmer », valeur et delta tiennent ; sinon valeur et delta sous le nom
+  local requiredLabel = up(L.t('requis'))
+  local deltaW = math.max(58, measure('mono', 11, requiredLabel) + 6)
   local function twoLines(row)
     if narrow then return true end
     local tagW = row.pending and (measure('label', 10, up(L.t('à confirmer'))) + 6) or 0
-    return groupW0 + measure('text', 12, row.name) + tagW + measure('mono', 11, fromTo(row.from, row.to)) + 58 + toggleW0 + 24 > pw0
+    return groupW0 + measure('text', 12, row.name) + tagW + measure('mono', 11, fromTo(row.from, row.to)) + deltaW + toggleW0 + 24 > pw0
   end
   local function heightOf(row)
     if twoLines(row) then return open and 42 or 38 end
@@ -1146,7 +1184,7 @@ local function changesPanel(kind, e, r, x, y, w, dry)
   local px, pw = x + 14, w - 28
   local title = e and (e.status == 'validée' and L.f('Gardé dans %s', 'v' .. e.version) or L.t('Réglages proposés'))
     or L.t('Réglages changés')
-  local tw = text('section', 14, up(title), px, y + 11, c.light)
+  local tw = textWidth('section', 14, up(title), px, y + 11, c.light)
   local n = tostring(#rows)
   local nw = measure('mono', 10, n)
   rect(px + tw + 8, y + 12, px + tw + 8 + nw + 10, y + 26, c.blue)
@@ -1162,11 +1200,10 @@ local function changesPanel(kind, e, r, x, y, w, dry)
     lab('Actuel › proposé · delta', px + pw - measure('label', 11, s), y + 14)
   end
   local cy = y + 11 + 18 + 6
-  local groupW = narrow and 0 or 66
+  local groupW = groupW0
   local maxGain = 0.001
   for _, row in ipairs(rows) do maxGain = math.max(maxGain, math.abs(row.gain or 0)) end
   local toggleW = toggleW0
-  local deltaW = 58
   for _, row in ipairs(rows) do
     row.keep = row.item == nil or row.item.keep == true
     local ink = row.keep and c.light or c.grey
@@ -1187,7 +1224,7 @@ local function changesPanel(kind, e, r, x, y, w, dry)
     local nameW = two and (pw - groupW - toggleW - 8 - tagW) or math.max(40, pw - groupW - vw - deltaW - toggleW - 18 - tagW)
     local vy = two and (cy + 19) or cy
     local nameS = fitted('text', 12, row.name, nameW)
-    local nw = text('text', 12, nameS, px + groupW, cy + 4, ink)
+    local nw = textWidth('text', 12, nameS, px + groupW, cy + 4, ink)
     if tag then text('label', 10, tag, px + groupW + nw + 6, cy + 7, c.warn) end
     local vx = two and (px + groupW) or (px + pw - deltaW - toggleW - vw - 8)
     -- réglage refusé : gris secondaire (audit I04 : le gris éteint n'avait qu'un contraste de 3:1 sur le panneau)
@@ -1196,16 +1233,20 @@ local function changesPanel(kind, e, r, x, y, w, dry)
     local gx = px + pw - deltaW - toggleW
     local gain = row.gain or 0
     -- signé comme partout (négatif : plus rapide), sans le zéro de tête (colonne étroite)
-    local gs = (gain >= 0 and '-' or '+') .. Util.fmt(math.abs(gain), 3):gsub('^0', '')
+    local gs = X.U.compactGain(gain)
     -- sans ce réglage, le setup n'est plus valide (audit C04) : pas un temps
-    if row.required then gs = up(L.t('requis')) end
+    local measured = row.gain and not (e and (e.selectionNote or e.preview or e.partial))
+    if not measured then gs = '—' end
+    if row.required then gs = requiredLabel end
     local gw = measure('mono', 11, gs)
     local barW = math.max(2, (deltaW - gw - 8) * math.abs(gain) / maxGain)
-    local gc = (not row.keep) and c.dim or (row.pending and c.warn or (gain >= 0 and c.go or c.danger))
-    rect(gx, vy + 10, gx + barW, vy + 14, gc)
+    local gc = (not row.keep) and c.dim or (row.pending and c.warn or gainColor(gain))
+    if measured and not row.required and math.abs(gain) >= K.lapTimeEps then
+      rect(gx, vy + 10, gx + barW, vy + 14, gc)
+    end
     text('mono', 11, gs, gx + deltaW - gw, vy + 5, row.keep and gc or c.grey)
-    if open then
-      -- sélecteur Gardé | Refusé (un clic bascule ; même identifiant que le bouton ImGui)
+    if open and not row.required then
+      -- sélecteur Gardé | Refusé
       local tx = px + pw - toggleW + 8
       local half = (toggleW - 8) / 2
       X.ui.setCursor(vec(1, scrX(tx), scrY(cy + 2)))
@@ -1228,13 +1269,13 @@ local function changesPanel(kind, e, r, x, y, w, dry)
   local cov = coverage(app)
   if cov then
     local fx = px
-    fx = fx + text('bold', 12, tostring(cov.optimized), fx, cy, c.go) + 4
-    fx = fx + text('text', 12, L.t('optimisés'), fx, cy, c.grey) + 12
+    fx = fx + textWidth('bold', 12, tostring(cov.optimized), fx, cy, c.go) + 4
+    fx = fx + textWidth('text', 12, L.t('optimisés'), fx, cy, c.grey) + 12
     if cov.later > 0 then
-      fx = fx + text('bold', 12, tostring(cov.later), fx, cy, c.warn) + 4
-      fx = fx + text('text', 12, L.t('à venir'), fx, cy, c.grey) + 12
+      fx = fx + textWidth('bold', 12, tostring(cov.later), fx, cy, c.warn) + 4
+      fx = fx + textWidth('text', 12, L.t('à venir'), fx, cy, c.grey) + 12
     end
-    fx = fx + text('bold', 12, tostring(cov.kept), fx, cy, c.light) + 4
+    fx = fx + textWidth('bold', 12, tostring(cov.kept), fx, cy, c.light) + 4
     text('text', 12, L.t('conservés'), fx, cy, c.grey)
   end
   if open and e then
@@ -1264,7 +1305,7 @@ local function balancePanel(r, x, y, w, dry)
   local c = X.c
   panel(x, y, x + w, y + h)
   lab('Équilibre', x + 14, y + 10)
-  local a = text('display', 17, Util.fmt(r.balanceCurrent, 2), x + 14, y + 30, c.grey)
+  local a = textWidth('display', 17, Util.fmt(r.balanceCurrent, 2), x + 14, y + 30, c.grey)
   text('section', 14, '›', x + 14 + a + 5, y + 32, c.blue)
   text('display', 30, Util.fmt(r.balanceProposed, 2), x + 14 + a + 18, y + 22, c.light)
   text('text', 11, L.t('1 = neutre'), x + 14, y + h - 22, c.grey)
@@ -1296,6 +1337,18 @@ local function balancePanel(r, x, y, w, dry)
   return h
 end
 
+-- Composé, à droite du titre d'un panneau de largeur w. Pneus de qualification : le plus tendre de la gamme (règle de Vincent
+-- du 09/11/2026) ; le nom seul si la mention recouvrirait le titre (vu en jeu le 27/12/2026), abrégé s'il est encore trop long.
+local function compoundTitle(compound, title, w)
+  local name = up(tostring(compound.name))
+  local room = w - 28 - measure('label', 11, up(L.t(title))) - 10
+  if compound.rule == 'quali' then
+    local s = up(L.t('qualif · le plus tendre') .. ' · ') .. name
+    if measure('section', 12, s) <= room then return s end
+  end
+  return fitted('section', 12, name, room)
+end
+
 -- pneus à chaud (par essieu) : pression actuelle › proposée, température, fenêtre
 local function tyresPanel(r, x, y, w, dry)
   local t = r and r.tyres
@@ -1307,8 +1360,7 @@ local function tyresPanel(r, x, y, w, dry)
   lab('Pneus à chaud · psi', x + 14, y + 10)
   local name = r.compound and r.compound.name
   if name then
-    -- pneus de qualification : le plus tendre de la gamme (règle de Vincent du 09/11/2026)
-    local s = up((r.compound.rule == 'quali' and (L.t('qualif · le plus tendre') .. ' · ') or '') .. tostring(name))
+    local s = compoundTitle(r.compound, 'Pneus à chaud · psi', w)
     text('section', 12, s, x + w - 14 - measure('section', 12, s), y + 9, c.light)
   end
   local tw = (w - 28 - 6) / 2
@@ -1457,13 +1509,26 @@ local function versionsPanel(kind, r, x, y, w, dry)
     if e.version then table.insert(list, 1, e) end
     if #list >= 3 then break end
   end
-  local stacked = w - 28 < 470
-  -- saisie du nom (ImGui natif, NATIVE_H px réels) : place en plus sous elle aux petites échelles
-  local ext = stacked and math.max(0, math.ceil(NATIVE_H / X.s) - 30) or 0
-  local h = (#list > 0 and 54 or 0) + 46 + 14 + (stacked and (36 + ext) or 0)
+  local px, pw = x + 14, w - 28
+  local base = app.fileBase and app.fileBase(kind, bucketOf(app)) or nil
+  local stopLabel = (r.active and 'Arrêter l\'affinage (' or 'Relancer l\'affinage (') .. X.U.KIND[kind].name .. ')'
+  local stopW = math.min(pw, measure('button', 13, up(L.t(stopLabel))) + 30)
+  local stacked = pw < 470 or pw < 80 + 170 + stopW + 12
+  local inputW = stacked and math.min(200, pw - 80) or 170
+  local preview
+  if base then
+    local n = r.version
+    local last = r.history[#r.history]
+    if not (last and last.version == r.version and last.status == nil) then n = r.version + 1 end
+    preview = '› ' .. base .. '_v' .. n .. '.ini · ' .. L.t('à la validation')
+  end
+  -- Le nom complet et la règle de validation passent sous le champ si le bouton ne leur laisse pas la place.
+  local beside = not stacked and preview and measure('mono', 11, preview) <= pw - 80 - inputW - stopW - 24
+  local extra = math.max(0, math.ceil(NATIVE_H / X.s) - 30)
+  local previewH = preview and not beside and (textBox('mono', 11, preview, 0, 0, pw, nil, true) + 5) or 0
+  local h = (#list > 0 and 54 or 0) + 60 + extra + previewH + (stacked and 34 or 0)
   if dry then return h end
   panel(x, y, x + w, y + h)
-  local px, pw = x + 14, w - 28
   local cy = y + 10
   if #list > 0 then
     lab('Versions', px, cy + 6)
@@ -1479,24 +1544,23 @@ local function versionsPanel(kind, r, x, y, w, dry)
         X.ui.drawRect(vec(1, scrX(tx), scrY(cy)), vec(2, scrX(tx + tw), scrY(cy + 44)), c.blue, 0, 0, 1)
       end
       local vs = 'v' .. e.version
-      local vw = text('display', 22, vs, tx + 10, cy + 11, status == 'écartée' and c.grey or c.light)
-      local st = status == 'validée' and 'Validée' or (status == 'écartée' and 'Non gardée' or (status == 'essai' and 'En essai'
-        or 'À juger'))
+      local vw = textWidth('display', 22, vs, tx + 10, cy + 11, status == 'écartée' and c.grey or c.light)
+      local st = e.expired and 'Périmée' or (status == 'validée' and 'Validée' or (status == 'écartée' and 'Non gardée'
+        or (status == 'essai' and 'En essai' or 'À juger')))
       local sc = status == 'validée' and c.go or (status == 'écartée' and c.grey or c.blueSoft)
       text('section', 11, fitted('section', 11, up(L.t(st)), tw - vw - 26), tx + 10 + vw + 10, cy + 9, sc)
-      -- version partielle (audit C02) : gain prévu de l'essai complet, marqué « * » (à recalculer)
-      local pred = X.U.gainText(e.gain or 0) .. (e.partial and '*' or '')
+      -- Le gain n'est affiché qu'après la simulation de la sélection courante.
+      local pred = (e.expired or e.selectionNote) and '—' or X.U.gainText(e.gain or 0)
       local realS = vm.realGain and X.U.gainText(vm.realGain) or '—'
       local s = pred .. ' / ' .. realS
       text('mono', 11, fitted('mono', 11, s, tw - vw - 26), tx + 10 + vw + 10, cy + 25,
-        (vm.realGain and vm.realGain < 0) and c.danger or c.soft)
+        (vm.realGain and vm.realGain <= -K.lapTimeEps) and c.danger or c.soft)
     end
     cy = cy + 54
   end
   -- nom du setup et fichier de la prochaine version, arrêt de l'affinage
   lab('Nom', px, cy + 8)
   local fx = px + 80
-  local inputW = stacked and math.min(200, pw - 80) or math.min(170, pw - 80 - 150)
   if X.ui.inputText then
     X.ui.setCursor(vec(1, scrX(fx), scrY(cy + 1)))
     Util.call(X.ui.setNextItemWidth, pix(inputW * X.s))
@@ -1508,22 +1572,12 @@ local function versionsPanel(kind, r, x, y, w, dry)
       .. 'reste). Sans nom : SetupLab_….' .. (kind == 'quali' and (' Voiture arrêtée, votre meilleur tour réel avec une version '
         .. 'gardée s\'ajoute à la fin de son nom (ex. _v2_1.41.792).') or ''))
   end
-  local base = app.fileBase and app.fileBase(kind, bucketOf(app)) or nil
-  local stopLabel = (r.active and 'Arrêter l\'affinage (' or 'Relancer l\'affinage (') .. X.U.KIND[kind].name .. ')'
-  local stopW = math.min(220, measure('button', 13, up(L.t(stopLabel))) + 30)
-  if base then
-    local n = r.version
-    local last = r.history[#r.history]
-    if not (last and last.version == r.version and last.status == nil) then n = r.version + 1 end
-    local s = '› ' .. base .. '_v' .. n .. '.ini · ' .. L.t('à la validation')
-    if stacked then
-      text('mono', 11, fitted('mono', 11, s, pw), px, cy + 36 + ext, c.grey)
-    else
-      text('mono', 11, fitted('mono', 11, s, pw - 80 - inputW - stopW - 24), fx + inputW + 10, cy + 8, c.grey)
-    end
+  if beside then
+    text('mono', 11, preview, fx + inputW + 10, cy + 8, c.grey)
+  elseif preview then
+    textBox('mono', 11, preview, px, cy + 36 + extra, pw, c.grey)
   end
-  local stopY = stacked and (cy + 54 + ext) or cy
-  if stacked then stopW = math.min(pw, stopW) end
+  local stopY = stacked and (cy + 36 + extra + previewH) or cy
   if button(stopLabel, stacked and px or (px + pw - stopW), stopY, stopW, 28, nil, 13) then
     if r.active then X.intents.refineStop = true else X.intents.refineStart = kind end
   end
@@ -1539,7 +1593,7 @@ local function toolsPanel(kind, x, y, w, dry)
   local r = app.refine
   local refining = r and r.active and r.kind == kind
   local running = q and q.state == 'running'
-  local done = q and q.state == 'done' and q.result
+  local done = X.U.resultFor(q)
   local pw = w - 28
   -- comme l'ImGui (computeArea) : colle prête, course possible, découverte en cours
   local blocker = 'colle non prête'
@@ -1551,10 +1605,14 @@ local function toolsPanel(kind, x, y, w, dry)
   end
   if app.discoveryState == 'running' and not app.inert then blocker = nil end
   local pending = app.pendingComputes and app.pendingComputes[kind]
+  local checking = app.setupWait and app.setupWait()
   local mode = pending and 'pending' or (running and 'running' or (raceWhy and 'wait' or (blocker and 'blocked' or 'ready')))
+  if checking and not (running or pending) then mode = 'checking' end
   local lines = {}
   if mode == 'pending' then
     lines[#lines + 1] = { L.t('Calcul ' .. spec.name .. ' lancé dès la fin de la découverte…'), c.warn }
+  elseif mode == 'checking' then
+    lines[#lines + 1] = { L.t(checking), c.warn }
   elseif mode == 'wait' then
     lines[#lines + 1] = { L.t('Calcul course en attente : ' .. tostring(raceWhy) .. '.'), c.warn }
   elseif mode == 'blocked' then
@@ -1570,7 +1628,7 @@ local function toolsPanel(kind, x, y, w, dry)
   elseif q and q.state == 'cancelled' then
     lines[#lines + 1] = { L.t('Calcul annulé.'), c.grey }
   end
-  if done and q.stale then lines[#lines + 1] = { L.t(q.stale), c.warn } end
+  if q and q.stale then lines[#lines + 1] = { L.t(q.stale), c.warn } end
   local labels = {}
   if mode == 'ready' then
     labels[#labels + 1] = spec.compute
@@ -1594,13 +1652,14 @@ local function toolsPanel(kind, x, y, w, dry)
   end
   local linesH = 0
   for _, ln in ipairs(lines) do linesH = linesH + textBox('text', 11, ln[1], 0, 0, pw, ln[2], true) + 4 end
-  local h = 22 + rowsN * 30 + linesH + 8
+  local title = (refining and r.phase == 'calcul' and running) and 'Calcul de l\'affinage' or 'Calcul à la main'
+  local top = math.max(26, 13 + math.ceil(select(2, measure('label', 11, up(L.t(title))))))
+  local h = top + rowsN * 30 + linesH + 8
   if dry then return h end
   panel(x, y, x + w, y + h)
   local px = x + 14
-  -- calcul lancé par l'affinage : dit tel quel (constat de Vincent du 05/11/2026 : « un calcul à la main en dessous »)
-  lab((refining and r.phase == 'calcul' and running) and 'Calcul de l\'affinage' or 'Calcul à la main', px, y + 10)
-  local cy = y + 22
+  lab(title, px, y + 10)
+  local cy = y + top
   if running then
     local o = q.opt
     local f = Util.clamp(o.evaluations / math.max(1, q.budget), 0, 1)
@@ -1721,11 +1780,15 @@ local function picksRow(model, kind, x, y, w, wide, dry)
 end
 
 -- circuit (longueur, virages, ligne droite) et conditions prises en compte (air, piste, grip, état, part du tour)
+local SHARE_LABELS = { 'Pleine charge', 'Freinage', 'Virages rapides', 'Virages lents' }
+local SHARE_KEYS = { 'power', 'brake', 'fast', 'slow' }
+local TILE_LABELS = { 'Air', 'Piste', 'Grip', 'État' }
+
 local function trackPanels(x, y, w, wide, dry)
   local app, c = X.app, X.c
   local d = app.discovery
   local p = d and d.trackProfile
-  local cond = d and d.conditions
+  local cond = d and X.U.currentWeather(app)
   if p == nil and cond == nil then return 0 end
   local cols = wide and 2 or 1
   local each = (w - 8 * (cols - 1)) / cols
@@ -1741,24 +1804,32 @@ local function trackPanels(x, y, w, wide, dry)
     px + measure('section', 14, up(L.t('Circuit'))) + 10, y + 14)
   if p then
     lab('Longueur', px, y + 40)
-    local lw = text('display', 22, Util.fmt((p.length or 0) / 1000, 2), px, y + 54, c.light)
+    local lw = textWidth('display', 22, Util.fmt((p.length or 0) / 1000, 2), px, y + 54, c.light)
     text('section', 13, 'km', px + lw + 4, y + 61, c.grey)
     lab('Virages', px, y + 86)
-    local vw = text('display', 22, tostring(p.corners), px, y + 100, c.light)
+    local vw = textWidth('display', 22, tostring(p.corners), px, y + 100, c.light)
     text('section', 13, L.f(p.chicanes == 1 and '· %s chicane' or '· %s chicanes', p.chicanes), px + vw + 6, y + 107, c.grey)
     local bx = x + each - 14 - 112
-    local function n(count, one, many) return L.f(count == 1 and one or many, count) end
-    local items = { { c.blue, n(p.lent, '%s lent', '%s lents'), '< ' .. K.slowCornerKmh },
-      { c.light, n(p.moyen, '%s moyen', '%s moyens'), '' }, { c.fast, n(p.rapide, '%s rapide', '%s rapides'), '> ' .. K.fastCornerKmh } }
-    for i, it in ipairs(items) do
+    for i = 1, 3 do
+      local label, limit, color
+      if i == 1 then
+        label = L.f(p.lent == 1 and '%s lent' or '%s lents', p.lent)
+        limit, color = '< ' .. K.slowCornerKmh, c.blue
+      elseif i == 2 then
+        label = L.f(p.moyen == 1 and '%s moyen' or '%s moyens', p.moyen)
+        color = c.light
+      else
+        label = L.f(p.rapide == 1 and '%s rapide' or '%s rapides', p.rapide)
+        limit, color = '> ' .. K.fastCornerKmh, c.fast
+      end
       local iy = y + 44 + (i - 1) * 20
-      rect(bx, iy + 4, bx + 7, iy + 11, it[1])
-      local iw = text('text', 12, it[2], bx + 13, iy, c.light)
-      if it[3] ~= '' then text('text', 12, it[3], bx + 13 + iw + 6, iy, c.grey) end
+      rect(bx, iy + 4, bx + 7, iy + 11, color)
+      local iw = textWidth('text', 12, label, bx + 13, iy, c.light)
+      if limit then text('text', 12, limit, bx + 13 + iw + 6, iy, c.grey) end
     end
     rect(px, y + h1 - 30, x + each - 14, y + h1 - 29, c.line)
     local s = L.t('Plus longue ligne droite')
-    local sw = text('text', 12, s, px, y + h1 - 22, c.grey)
+    local sw = textWidth('text', 12, s, px, y + h1 - 22, c.grey)
     text('bold', 12, Util.fmt(p.longest, 0) .. ' m', px + sw + 8, y + h1 - 22, c.light)
   end
   -- pris en compte
@@ -1766,39 +1837,38 @@ local function trackPanels(x, y, w, wide, dry)
   local qy = cols == 2 and y or (y + h1 + 8)
   panel(qx, qy, qx + each, qy + h1)
   px = qx + 14
-  local titleW = text('section', 14, up(L.t('Pris en compte')), px, qy + 12, c.light)
+  local titleW = textWidth('section', 14, up(L.t('Pris en compte')), px, qy + 12, c.light)
   -- précision à droite du titre : seulement si elle tient (allemand dans une fenêtre étroite, vu en jeu le 23/12/2026)
   local sw = measure('label', 11, up(L.t('recalcul s\'ils changent')))
   if titleW + sw + 12 <= each - 28 then lab('recalcul s\'ils changent', qx + each - 14 - sw, qy + 14) end
   local tw = (each - 28 - 15) / 4
   local wet = app.wet and app.wet.state == 'pluie'
-  local tilesList = {
-    { 'Air', cond and Util.isFinite(cond.airTemp) and (Util.fmt(cond.airTemp, 0) .. '°') or '—' },
-    { 'Piste', cond and Util.isFinite(cond.roadTemp) and (Util.fmt(cond.roadTemp, 0) .. '°') or '—' },
-    { 'Grip', cond and Util.isFinite(cond.roadGrip) and (Util.fmt(cond.roadGrip * 100, 0) .. '%') or '—' },
-    { 'État', L.t(wet and 'Pluie' or 'Sec') },
-  }
-  for i, t in ipairs(tilesList) do
+  local tiles = app.ui.weatherTiles or {}
+  app.ui.weatherTiles = tiles
+  tiles[1] = cond and Util.isFinite(cond.airTemp) and (Util.fmt(cond.airTemp, 0) .. '°') or '—'
+  tiles[2] = cond and Util.isFinite(cond.roadTemp) and (Util.fmt(cond.roadTemp, 0) .. '°') or '—'
+  tiles[3] = cond and Util.isFinite(cond.roadGrip) and (Util.fmt(cond.roadGrip * 100, 0) .. '%') or '—'
+  tiles[4] = L.t(wet and 'Pluie' or 'Sec')
+  for i, t in ipairs(tiles) do
     local tx = px + (i - 1) * (tw + 5)
     rect(tx, qy + 36, tx + tw, qy + 78, c.tile)
-    lab(t[1], tx + 8, qy + 43, c.grey, 10)
+    lab(TILE_LABELS[i], tx + 8, qy + 43, c.grey, 10)
     -- plus petit s'il dépasse de sa case (« BAGNATO », piste mouillée en italien, vu en jeu le 23/12/2026)
-    local value, size = up(t[2]), 19
+    local value, size = up(t), 19
     while size > 11 and measure('button', size, value) > tw - 12 do size = size - 1 end
     text('button', size, fitted('button', size, value, tw - 10), tx + 8, qy + 56 + math.floor((19 - size) / 2), c.light)
   end
   local stats = p and p.stats
   if stats then
     lab('Part du tour', px, qy + 90)
-    local list = { { 'Pleine charge', stats.power }, { 'Freinage', stats.brake }, { 'Virages rapides', stats.fast },
-      { 'Virages lents', stats.slow } }
-    for i, it in ipairs(list) do
+    for i, key in ipairs(SHARE_KEYS) do
+      local share = stats[key] or 0
       local ly = qy + 106 + (i - 1) * 16
-      text('text', 12, L.t(it[1]), px, ly, c.light)
+      text('text', 12, L.t(SHARE_LABELS[i]), px, ly, c.light)
       local bx, bw = px + 100, each - 28 - 100 - 40
       rect(bx, ly + 5, bx + bw, ly + 11, c.trackBg)
-      rect(bx, ly + 5, bx + bw * Util.clamp(it[2] or 0, 0, 1), ly + 11, c.light)
-      local ps = Util.fmt((it[2] or 0) * 100, 0) .. '%'
+      rect(bx, ly + 5, bx + bw * Util.clamp(share, 0, 1), ly + 11, c.light)
+      local ps = Util.fmt(share * 100, 0) .. '%'
       text('mono', 11, ps, qx + each - 14 - measure('mono', 11, ps), ly + 1, c.light)
     end
   end
@@ -1816,14 +1886,14 @@ local function kindPage(kind, x, y, w)
   local model = X.U.stepModel(app, kind == 'race' and 'Course' or 'Tour rapide')
   X.loadShown.quali, X.loadShown.race = nil, nil
   cy = cy + statusRow(x, cy, w) + 8
-  if app.ui.message then cy = cy + messageBar(L.t(app.ui.message), x, cy, w, 'info') + 8 end
+  cy = appMessages(app, x, cy, w)
   if model then cy = cy + stepCard(model, kind, x, cy, w, wide) + 8 end
   local hl = loadBar(kind, x, cy, w)
   if hl > 0 then cy = cy + hl + 8 end
   cy = cy + pinsBar(kind, x, cy, w)
   local r = app.refine and app.refine.kind == kind and app.refine or nil
   local q = app[kind]
-  local res = q and q.state == 'done' and q.result or nil
+  local res = X.U.resultFor(q)
   local e = model and focusVersion(model, r) or nil
   if e == nil and r then
     for i = #r.history, 1, -1 do
@@ -1841,9 +1911,9 @@ local function kindPage(kind, x, y, w)
   -- résultat du dernier calcul, sinon celui de la version (une découverte efface le résultat après un chargement) ;
   -- à l'étape 1, seulement un calcul à la main
   if not choosing or res then
-    local result = res or (e and e.view) or nil
-    cy = cy + resultNotes(kind, (res and q.conditions and q.conditions.bucket) or (e and e.bucket) or bucketOf(app), result, x, cy, w,
-      res and q.conditions or nil)
+    local result = X.U.resultFor(q, e)
+    local cond = e and e.conditions or q and q.conditions
+    cy = cy + resultNotes(kind, (cond and cond.bucket) or (e and e.bucket) or bucketOf(app), result, x, cy, w, cond)
     local leftW = wide and math.floor((w - 8) * 0.53) or w
     local rightW = wide and (w - 8 - leftW) or w
     local hL = changesPanel(kind, e, result, x, cy, leftW, true)
@@ -1901,8 +1971,7 @@ local NO_QUALI_GO = { title = NO_QUALI.title, actions = {} }
 local function noQualiCard(model, x, y, w, dry)
   local c = X.c
   -- hauteur selon le texte : deux lignes en allemand, dont la seconde passait sous le bouton (vu en jeu le 23/12/2026)
-  local body = L.t('La course part d\'un setup de qualification SetupLab validé (au moins une v1). Vos tours avec lui '
-    .. 'donnent votre rythme.')
+  local body = L.t(X.U.RACE_REQUIREMENT)
   local h = math.max(150, 78 + textBox('text', 13, body, x + 18, y + 78, w - 36, c.soft, true) + 10 + 46)
   if dry then return h end
   panel(x, y, x + w, y + h)
@@ -1929,13 +1998,16 @@ end
 
 -- départ de la course : qualifs validées au choix, nombre de tours, partir ; ou reprendre une course validée
 -- Nombre de tours de la course : − curseur + (Ctrl + clic pour saisir), et ce que prévoit la séance ; renvoie la hauteur
--- (40, ou 58 quand la ligne d'aide passe dessous). dry : hauteur seule.
+-- Mesurer aussi la distance annoncée par la séance quand elle diffère de la saisie enregistrée.
 local function lapsRow(px, cy, pw, dry)
   local app, c = X.app, X.c
-  local below = pw - 330 < 120
-  -- curseur ImGui natif (NATIVE_H px réels) : la ligne s'agrandit aux petites échelles
+  local hs = X.U.raceLapsInfo(app)
+  local width = measure('text', 11, hs)
+  local below = pw - 330 < math.max(120, width + 2)
+  -- Le curseur ImGui conserve sa hauteur en pixels réels même aux petites échelles.
   local ext = math.max(0, math.ceil(NATIVE_H / X.s) - 32)
-  local h = (below and 58 or 40) + ext
+  local hintH = below and textBox('text', 11, hs, 0, 0, pw, nil, true) or 0
+  local h = (below and (36 + math.max(22, math.ceil(hintH) + 5)) or 40) + ext
   if dry then return h end
   lab('Tours de la course', px, cy + 8)
   local laps = app.raceLaps or 0
@@ -1949,16 +2021,13 @@ local function lapsRow(px, cy, pw, dry)
       local n = math.floor((tonumber(value) or 0) + 0.5)
       if n >= 1 and n ~= laps then X.intents.raceLaps = n end
     end
-    tip('Nombre de tours de la course à préparer (carburant, usure, relais), gardé pour cette voiture sur ce circuit. '
-      .. 'Ctrl + clic pour saisir une valeur au clavier.')
+    tip(X.U.RACE_LAPS_TIP)
   end
   if button('+###race_laps_plus', sx + 128, cy, 30, 28, nil, 16) then X.intents.raceLaps = math.max(1, laps + 1) end
-  local hint = X.U.sessionRaceLaps(app)
-  local hs = hint and L.f('prévu par la séance : %s tours · gardé pour ce circuit', hint) or L.t('gardé pour ce circuit')
   if below then
-    text('text', 11, fitted('text', 11, hs, pw), px, cy + 36 + ext, c.grey)
+    textBox('text', 11, hs, px, cy + 36 + ext, pw, c.grey, false, hintH)
   else
-    text('text', 11, fitted('text', 11, hs, pw - 330), sx + 170, cy + 7, c.grey)
+    text('text', 11, hs, sx + 170, cy + 7, c.grey)
   end
   return h
 end
@@ -1978,6 +2047,7 @@ end
 -- Départs de course à choisir : une qualification validée chargeable ou dans la voiture, vos setups de qualification à
 -- charger depuis le menu d'AC, ou une course à reprendre.
 local function raceStartable(app)
+  if app.raceWaiting and app.raceWaiting() then return false end
   for _, ch in ipairs(app.raceChoices and app.raceChoices() or {}) do
     if ch.loadable or ch.inCar then return true end
   end
@@ -1988,18 +2058,19 @@ end
 
 local function raceStartCard(x, y, w, wide, dry)
   local app, c = X.app, X.c
+  local waiting = app.raceWaiting and app.raceWaiting()
   local choices = app.raceChoices and app.raceChoices() or {}
   local list = {}
   for _, ch in ipairs(choices) do
     if ch.loadable or ch.inCar then list[#list + 1] = ch end
   end
   local race = app.memory and app.memory['course|' .. bucketOf(app)]
-  local resume = race and race.text and not race.problem and race or nil
+  local resume = not waiting and race and race.text and not race.problem and race or nil
   local rowH = 40
   local px, pw = x + 16, w - 32
   -- vos setups de qualification du dossier, pas chargeables par SetupLab : à charger depuis le menu de setup d'AC
-  local others = nil
-  if #list == 0 and app.qualiFiles then
+  local others = waiting and L.t(waiting) or nil
+  if not waiting and #list == 0 and app.qualiFiles then
     local names = {}
     for _, f in ipairs(app.qualiFiles()) do names[#names + 1] = f.file end
     if #names > 0 then
@@ -2008,7 +2079,7 @@ local function raceStartCard(x, y, w, wide, dry)
     end
   end
   local why = app.raceBlocker and app.raceBlocker() or nil
-  local whyS = why and (L.t('À faire : ') .. L.t(why) .. '.') or nil
+  local whyS = not waiting and why and (L.t('À faire : ') .. L.t(why) .. '.') or nil
   local othersH = others and (textBox('text', 12, others, 0, 0, pw, c.soft, true) + 8) or 0
   local whyH = whyS and (textBox('text', 12, whyS, 0, 0, pw, c.warn, true) + 6) or 0
   local titleH = textBox('display', wide and 30 or 26, up(L.t('De quelle qualif part-on ?')), 0, 0, pw, c.light, true) + 8
@@ -2047,7 +2118,7 @@ local function raceStartCard(x, y, w, wide, dry)
     rect(px, cy, px + pw, cy + rowH, on and c.select or (hot and c.rowHover or c.tile))
     if on then X.ui.drawRect(vec(1, scrX(px), scrY(cy)), vec(2, scrX(px + pw), scrY(cy + rowH)), c.blue, 0, 0, 1) end
     dot(px + 14, cy + rowH / 2, 5, on and c.blue or c.dim)
-    local vw = text('display', 20, 'v' .. tostring(ch.version), px + 28, cy + 9, c.light)
+    local vw = textWidth('display', 20, 'v' .. tostring(ch.version), px + 28, cy + 9, c.light)
     text('mono', 11, fitted('mono', 11, ch.file, pw - vw - 190), px + 28 + vw + 12, cy + 7, on and c.blueSoft or c.grey)
     if ch.inCar then lab('dans la voiture', px + 28 + vw + 12, cy + 23, c.go, 10) end
     cy = cy + rowH + 4
@@ -2092,24 +2163,49 @@ local function pitPanel(x, y, w, dry)
   panel(x, y, x + w, y + h)
   lab('Stratégie d\'arrêt', x + 14, y + 12)
   textBox('text', 12, L.t(pit.note), x + 14, y + 30, w - 28 - 60, pit.ok and c.light or c.warn)
-  local s = up(L.t(pit.ok and 'relu' or 'non écrit'))
+  local partial = pit.result and pit.result.done and #pit.result.done > 0
+  local s = up(L.t(pit.ok and 'relu' or (partial and 'incomplète' or 'non écrit')))
   text('section', 11, s, x + w - 14 - measure('section', 11, s), y + 12, pit.ok and c.go or c.warn)
   return h
 end
 
 -- relais : écart au meilleur tour, tour par tour ; arrêt ; carburant, usure, équilibre
-local function stintPanel(r, x, y, w, dry)
+local function stintPanel(r, x, y, w)
   local race, s = r and r.race, r and r.stintProposed
   if race == nil then return 0 end
   local c = X.c
   local chartH = (s and s.laps and #s.laps > 1) and 60 or 0
-  -- règles de course d'AdvancedIA (1.5.12) : une ligne, seulement quand elles s'appliquent
-  local rules = race.rules
-  local h = 14 + 16 + chartH + 10 + 3 * 18 + 12 + (rules and 18 or 0)
-  if dry then return h end
-  panel(x, y, x + w, y + h)
   local px, pw = x + 14, w - 28
   local stint = (s and s.laps and #s.laps > 0) and #s.laps or race.stintLaps or race.laps
+  local rules, rows = race.rules, {}
+  local top = 32 + (chartH > 0 and (chartH + 10) or 0)
+  local h = top + 10
+  -- Le carburant, la réserve et la source de l'usure doivent être lisibles même avec les deux panneaux côte à côte.
+  local function row(label, value, color)
+    local height = math.max(18, math.ceil(textBox('text', 12, value, 0, 0, pw - 96, nil, true)) + 3)
+    rows[#rows + 1] = { label, value, color, height }
+    h = h + height
+  end
+  row('Carburant', Util.fmt(race.fuelFrom, 0) .. ' › ' .. Util.fmt(race.fuelStart, 0) .. ' L · ' .. Util.fmt(race.fuelPerLap, 2)
+    .. ' L/' .. L.t('tour')
+    .. (race.fuelState == 'réserve' and race.reserveLaps
+      and (' · ' .. L.f('réserve %s tour + %s L', race.reserveLaps, Util.fmt(race.safetyLiters, 0))) or '')
+    -- base commune aux apps (1 tour + 2 L, décision de Vincent du 14/11/2026) ; la marge en % ne s'ajoute qu'au départ
+    .. ' · +' .. Util.fmt(race.margin * 100, 0) .. ' % ' .. L.t('au départ'), race.fuelState == 'réserve' and c.light or c.warn)
+  row('Usure', Util.fmt(race.kmPerLapF, 2) .. ' / ' .. Util.fmt(race.kmPerLapR, 2) .. ' ' .. L.t('km virtuels par tour') .. ' ('
+    .. L.t(race.kmSource) .. ')', race.kmSource == 'mesure' and c.light or c.warn)
+  if rules then
+    local parts = {}
+    if rules.stops then parts[#parts + 1] = L.f('%s arrêt(s) obligatoire(s)', rules.stops) end
+    if rules.maxStintMin then parts[#parts + 1] = L.f('relais de %s min au plus', Util.fmt(rules.maxStintMin, 0)) end
+    row('Règles', 'AdvancedIA · ' .. table.concat(parts, ' · '), rules.impossible and c.warn or c.light)
+  end
+  if s then
+    row('Équilibre', Util.fmt(s.balanceFirst, 2) .. ' ' .. L.t('au T1') .. ' › ' .. Util.fmt(s.balanceLast, 2) .. ' '
+      .. L.f('au T%s', stint) .. ' · ' .. (s.critical and L.f('tour critique %s', s.critical) or L.t('aucun tour critique')),
+      s.critical and c.warn or c.light)
+  end
+  panel(x, y, x + w, y + h)
   local title = L.f('Relais · %s tours', stint) .. (race.stops > 0 and L.f(' · %s arrêt(s)', race.stops) or '')
   text('section', 13, up(title), px, y + 11, c.light)
   local cy = y + 32
@@ -2135,46 +2231,26 @@ local function stintPanel(r, x, y, w, dry)
     text('text', 10, L.t('écart au meilleur tour'), px, cy - 2, c.grey)
     cy = cy + chartH + 10
   end
-  local function row(label, value, color)
-    lab(label, px, cy + 3, c.grey, 10)
-    text('text', 12, fitted('text', 12, value, pw - 96), px + 96, cy, color or c.light)
-    cy = cy + 18
-  end
-  row('Carburant', Util.fmt(race.fuelFrom, 0) .. ' › ' .. Util.fmt(race.fuelStart, 0) .. ' L · ' .. Util.fmt(race.fuelPerLap, 2)
-    .. ' L/' .. L.t('tour')
-    .. (race.reserveLaps and (' · ' .. L.f('réserve %s tour + %s L', race.reserveLaps, Util.fmt(race.safetyLiters, 0))) or '')
-    -- base commune aux apps (1 tour + 2 L, décision de Vincent du 14/11/2026) ; la marge en % ne s'ajoute qu'au départ
-    .. ' · +' .. Util.fmt(race.margin * 100, 0) .. ' % ' .. L.t('au départ'))
-  row('Usure', Util.fmt(race.kmPerLapF, 2) .. ' / ' .. Util.fmt(race.kmPerLapR, 2) .. ' ' .. L.t('km virtuels par tour') .. ' ('
-    .. L.t(race.kmSource) .. ')', race.kmSource == 'mesure' and c.light or c.warn)
-  if rules then
-    local parts = {}
-    if rules.stops then parts[#parts + 1] = L.f('%s arrêt(s) obligatoire(s)', rules.stops) end
-    if rules.maxStintMin then parts[#parts + 1] = L.f('relais de %s min au plus', Util.fmt(rules.maxStintMin, 0)) end
-    row('Règles', 'AdvancedIA · ' .. table.concat(parts, ' · '), c.light)
-  end
-  if s then
-    row('Équilibre', Util.fmt(s.balanceFirst, 2) .. ' ' .. L.t('au T1') .. ' › ' .. Util.fmt(s.balanceLast, 2) .. ' '
-      .. L.f('au T%s', stint) .. ' · ' .. (s.critical and L.f('tour critique %s', s.critical) or L.t('aucun tour critique')),
-      s.critical and c.warn or c.light)
+  for _, item in ipairs(rows) do
+    lab(item[1], px, cy + 3, c.grey, 10)
+    textBox('text', 12, item[2], px + 96, cy, pw - 96, item[3])
+    cy = cy + item[4]
   end
   return h
 end
 
 -- pneus (par essieu) et trafic : pression à chaud, température ; tours en trafic, aspiration, effet
-local function trafficPanel(r, x, y, w, dry)
+local function trafficPanel(r, x, y, w)
   local race, t = r and r.race, r and r.tyres
   if race == nil then return 0 end
   local c = X.c
   local h = 14 + 16 + (t and 54 or 0) + 2 * 18 + 12
-  if dry then return h end
   panel(x, y, x + w, y + h)
   local px, pw = x + 14, w - 28
   lab('Pneus · trafic', px, y + 12)
   local name = r.compound and r.compound.name
   if name then
-    -- pneus de qualification : le plus tendre de la gamme (règle de Vincent du 09/11/2026)
-    local s = up((r.compound.rule == 'quali' and (L.t('qualif · le plus tendre') .. ' · ') or '') .. tostring(name))
+    local s = compoundTitle(r.compound, 'Pneus · trafic', w)
     text('section', 12, s, x + w - 14 - measure('section', 12, s), y + 11, c.light)
   end
   local cy = y + 32
@@ -2211,7 +2287,7 @@ local function racePage(x, y, w)
   local wide = wideAt(w)
   local cy = y
   cy = cy + statusRow(x, cy, w) + 8
-  if app.ui.message then cy = cy + messageBar(L.t(app.ui.message), x, cy, w, 'info') + 8 end
+  cy = appMessages(app, x, cy, w)
   local model = X.U.stepModel(app, 'Course')
   local r = app.refine and app.refine.kind == 'race' and app.refine or nil
   local _, action = nil, nil
@@ -2240,7 +2316,6 @@ local function racePage(x, y, w)
   if hl > 0 then cy = cy + hl + 8 end
   cy = cy + pinsBar('race', x, cy, w)
   local q = app.race
-  local res = q and q.state == 'done' and q.result or nil
   local e = model and focusVersion(model, r) or nil
   if e == nil and r then
     for i = #r.history, 1, -1 do
@@ -2250,21 +2325,19 @@ local function racePage(x, y, w)
       end
     end
   end
-  local result = res or (e and e.view) or nil
-  cy = cy + resultNotes('race', (res and q.conditions and q.conditions.bucket) or (e and e.bucket) or bucketOf(app), result, x, cy, w,
-    res and q.conditions or nil)
+  local result = X.U.resultFor(q, e)
+  local cond = e and e.conditions or q and q.conditions
+  cy = cy + resultNotes('race', (cond and cond.bucket) or (e and e.bucket) or bucketOf(app), result, x, cy, w, cond)
   local hp = pitPanel(x, cy, w, true)
   if hp > 0 then cy = cy + pitPanel(x, cy, w) + 8 end
-  local hs, ht = stintPanel(result, 0, 0, w, true), trafficPanel(result, 0, 0, w, true)
-  if wide and hs > 0 then
+  if wide and result and result.race then
     local leftW = math.floor((w - 8) * 0.56)
-    local hh = math.max(hs, ht)
-    stintPanel(result, x, cy, leftW)
-    trafficPanel(result, x + leftW + 8, cy, w - leftW - 8)
-    cy = cy + hh + 8
-  else
-    if hs > 0 then cy = cy + stintPanel(result, x, cy, w) + 8 end
-    if ht > 0 then cy = cy + trafficPanel(result, x, cy, w) + 8 end
+    local hs = stintPanel(result, x, cy, leftW)
+    local ht = trafficPanel(result, x + leftW + 8, cy, w - leftW - 8)
+    cy = cy + math.max(hs, ht) + 8
+  elseif result and result.race then
+    cy = cy + stintPanel(result, x, cy, w) + 8
+    cy = cy + trafficPanel(result, x, cy, w) + 8
   end
   local hc = changesPanel('race', e, result, x, cy, w)
   if hc > 0 then cy = cy + hc + 8 end
@@ -2385,26 +2458,31 @@ local function memoryCell(row, bucket, x, y, w, h)
   local key = row.key .. '|' .. bucket
   local id = row.key .. '_' .. bucket
   local m = app.memory and app.memory[key]
-  rect(x, y, x + w, y + h, m and (m.problem and c.badBg or (m.locked and c.select or c.okBg)) or c.tile)
-  local px = x + 12
+  local px, room, dry = x + 12, w - 24, h == nil
+  if not dry then
+    local bg = m and (m.problem and c.badBg or (m.locked and c.select or c.okBg)) or c.tile
+    rect(x, y, x + w, y + h, bg)
+  end
   if m == nil then
-    lab('Vide', px, y + 10, c.grey)
-    textBox('text', 12, L.t(bucket == 'pluie' and 'Aucun setup validé sur piste mouillée.' or 'Aucun setup validé sur piste sèche.'),
-      px, y + 28, w - 24, c.grey)
-    return
+    if not dry then lab('Vide', px, y + 10, c.grey) end
+    local hint = L.t(bucket == 'pluie' and 'Aucun setup validé sur piste mouillée.' or 'Aucun setup validé sur piste sèche.')
+    return 40 + textBox('text', 12, hint, px, y + 28, room, c.grey, dry)
   end
   local status = m.problem and L.t(m.modified and 'Validé · fichier modifié' or 'Validé · fichier absent')
     or (L.t(m.locked and 'Figé' or 'Validé')
     .. (m.version and (' · v' .. m.version) or ''))
-  lab(status, px, y + 10, m.problem and c.badInk or (m.locked and c.blueSoft or c.go))
-  text('mono', 11, fitted('mono', 11, tostring(m.file), w - 24), px, y + 28, c.soft)
+  local ink = m.problem and c.badInk or (m.locked and c.blueSoft or c.go)
+  local cy = y + 10
+  cy = cy + math.max(18, textBox('label', 11, up(status), px, cy, room, ink, dry) + 2)
+  cy = cy + math.max(16, textBox('mono', 11, tostring(m.file), px, cy, room, c.soft, dry) + 3)
   if m.problem then
-    textBox('text', 11, L.t(m.problem), px, y + 46, w - 24, c.badInk)
+    cy = cy + textBox('text', 11, L.t(m.problem), px, cy, room, c.badInk, dry)
   else
     -- vos temps réels avec ce setup (meilleur tour d'AC, moyenne en course) ; sans tour roulé, le temps prévu, dit comme tel
     -- (constat de Vincent du 09/11/2026 : le tour simulé s'affichait comme « votre meilleur »)
     local race = row.key == 'course'
-    local real = race and m.mean or m.best
+    local real = m.best
+    if race then real = m.mean end
     local tv, sub, color
     if Util.isFinite(real) and real > 0 then
       tv, sub, color = X.U.lapTime(real), race and 'votre tour moyen' or 'meilleur · toutes séances', race and c.light or c.best
@@ -2413,9 +2491,21 @@ local function memoryCell(row, bucket, x, y, w, h)
     else
       tv, sub, color = '—', race and 'votre tour moyen' or 'meilleur · toutes séances', c.light
     end
-    local tw = text('display', 20, tv, px, y + 44, color)
-    text('label', 10, fitted('label', 10, up(L.t(sub)), w - 24 - tw - 8), px + tw + 8, y + 52, c.grey)
+    local tw, th = measure('display', 20, tv)
+    if not dry then text('display', 20, tv, px, cy, color) end
+    local label = up(L.t(sub))
+    local sw = room - tw - 8
+    if sw < 96 then
+      cy = cy + th + 2
+      cy = cy + textBox('label', 10, label, px, cy, room, c.grey, dry)
+    else
+      local sh = textBox('label', 10, label, 0, 0, sw, c.grey, true)
+      local offset = math.max(0, math.floor((th - sh) / 2))
+      if not dry then textBox('label', 10, label, px + tw + 8, cy + offset, sw, c.grey, false, sh) end
+      cy = cy + math.max(th, sh)
+    end
   end
+  if dry then return math.ceil(cy - y) + 38 end
   local by = y + h - 32
   local bx = px
   if m.text then
@@ -2423,8 +2513,9 @@ local function memoryCell(row, bucket, x, y, w, h)
     tip(X.U.LOAD_TIP)
     bx = bx + 102
   end
-  local lock = (m.locked and 'Déverrouiller' or 'Figer (cadenas)') .. '###memlock_' .. id
-  if button(lock, bx, by, m.locked and 120 or 110, 24, nil, 12) then
+  local lock = m.locked and 'Déverrouiller' or 'Figer (cadenas)'
+  local lockW = math.max(m.locked and 120 or 110, measure('button', 12, up(L.t(lock))) + 26)
+  if button(lock .. '###memlock_' .. id, bx, by, math.min(lockW, x + w - 12 - bx), 24, nil, 12) then
     X.intents.memoryLock = { key = key, locked = not m.locked }
   end
 end
@@ -2434,7 +2525,7 @@ local function memoryPage(x, y, w)
   local wide = wideAt(w)
   local d = app.discovery
   local cy = y
-  if app.ui.message then cy = cy + messageBar(L.t(app.ui.message), x, cy, w, 'info') + 8 end
+  cy = appMessages(app, x, cy, w)
   local intro = L.t('Setups validés ou figés') .. ' · ' .. (d and d.car and tostring(d.car.name) or '') .. ' · '
     .. (d and d.trackFiles and tostring(d.trackFiles.name) or '') .. ' · ' .. L.t('proposés à chaque visite')
   cy = cy + textBox('text', 12, intro, x, cy, w, c.soft) + 10
@@ -2442,13 +2533,17 @@ local function memoryPage(x, y, w)
   local lx = x
   for _, it in ipairs({ { c.go, 'validé' }, { c.blue, 'figé' }, { c.dim, 'vide' } }) do
     rect(lx, cy + 3, lx + 8, cy + 11, it[1])
-    lx = lx + 14 + text('text', 11, L.t(it[2]), lx + 12, cy, c.grey) + 14
+    lx = lx + 14 + textWidth('text', 11, L.t(it[2]), lx + 12, cy, c.grey) + 14
   end
   cy = cy + 22
   local cellH = 112
   local leftW = wide and 150 or 0
   local colW = wide and (w - leftW - 16) / 2 or w - 28
   local rows = #MEM_ROWS
+  local usable = wide and colW - 8 or colW
+  for _, row in ipairs(MEM_ROWS) do
+    cellH = math.max(cellH, memoryCell(row, 'sec', 0, 0, usable), memoryCell(row, 'pluie', 0, 0, usable))
+  end
   local h = 14 + 22 + rows * (wide and (cellH + 8) or (2 * cellH + 26 + 8)) + 6
   panel(x, cy, x + w, cy + h)
   local gy = cy + 14
@@ -2476,7 +2571,7 @@ local function memoryPage(x, y, w)
   -- pied : conditions du chargement, suivi, rangement des fichiers
   local parts, follow, followColor = loadState('')
   if parts then
-    local fx = x + text('text', 11, L.t('Charger') .. L.t(' : '), x, cy, c.grey) + 4
+    local fx = x + textWidth('text', 11, L.t('Charger') .. L.t(' : '), x, cy, c.grey) + 4
     local cw, ch = conditions(parts, fx, cy, x + w - fx)
     local note = L.t('1 clic · copie de sauvegarde avant si besoin')
     if fx + cw + 8 + measure('text', 11, note) <= x + w then
@@ -2511,7 +2606,7 @@ local function measurePage(x, y, w)
   local wide = wideAt(w)
   local rec, d = app.recorder, app.discovery
   local cy = y
-  if app.ui.message then cy = cy + messageBar(L.t(app.ui.message), x, cy, w, 'info') + 8 end
+  cy = appMessages(app, x, cy, w)
   if app.storeNote then cy = cy + messageBar(L.t(app.storeNote), x, cy, w, 'warn') + 8 end
   local bucket = bucketOf(app)
   local last = rec and rec.laps.last
@@ -2636,10 +2731,10 @@ local function measurePage(x, y, w)
   for _, kind in ipairs({ 'quali', 'race' }) do
     local v = app.validations and app.validations[kind]
     if v and v.state == 'done' then
-      local s = X.U.validationText(v)
+      local s, status = X.U.validationText(v)
       s = 'Setup ' .. X.U.KIND[kind].name .. ' — ' .. s .. ' ; carburant ' .. Util.fmt(v.fuelO, 1) .. ' L contre '
         .. Util.fmt(v.fuelP, 1) .. ' L, pris en compte' .. (v.calibrated and '' or ' ; modèle non calibré')
-      cy = cy + messageBar(L.t(s), x, cy, w, v.conforming and 'go' or 'warn') + 8
+      cy = cy + messageBar(L.t(s), x, cy, w, status == 'available' and 'go' or 'warn') + 8
     end
   end
   -- tours de calibration
@@ -2687,7 +2782,7 @@ local function measurePage(x, y, w)
     cy = cy + 38
   end
   if def then
-    local sw = text('text', 12, fitted('text', 12, L.t('Calibration automatique après chaque tour valide'), x + w - bx - 50), bx,
+    local sw = textWidth('text', 12, fitted('text', 12, L.t('Calibration automatique après chaque tour valide'), x + w - bx - 50), bx,
       cy + 7, c.soft)
     settingSwitch(def, app.settings.calibrationAuto == true, bx + sw + 10, cy + 6)
   end
@@ -2703,9 +2798,8 @@ local function setupStatusPanel(x, y, w)
   local app, c = X.app, X.c
   local d = app.discovery
   if not (d and d.space) then return 0 end
-  local rows = SetupSpace.statusRows(d.space)
-  local optimized = 0
-  for _, row in ipairs(rows) do if row.status == 'optimisé' then optimized = optimized + 1 end end
+  local summary = SetupSpace.summary(d.space)
+  local rows, optimized = summary.rows, summary.optimized
   local extra = 2
   -- repliable (fermé par défaut) : l'en-tête seul, ou le tableau entier
   local open = app.ui.setupStatusOpen == true
@@ -2761,7 +2855,7 @@ local function settingsPage(x, y, w)
   local app, c = X.app, X.c
   local wide = wideAt(w)
   local cy = y
-  if app.ui.message then cy = cy + messageBar(L.t(app.ui.message), x, cy, w, 'info') + 8 end
+  cy = appMessages(app, x, cy, w)
   -- langue
   -- langues (décision de Vincent du 23/12/2026 : anglais, français, espagnol, italien, allemand) : boutons à la ligne
   -- quand la fenêtre est étroite
@@ -2801,8 +2895,11 @@ local function settingsPage(x, y, w)
     local h4 = settingsPanel('Affichage', nil, display, 0, 0, half, true)
     settingsPanel('Quand SetupLab propose', 'setup en piste', proposal, x, cy, half)
     settingsPanel('Calcul', nil, compute, x, cy + h1 + 8, half)
-    if dur then text('text', 11, fitted('text', 11, dur, half - 28), x + 14, cy + h1 + 8 + h2 - 4, c.grey) end
-    local y4 = cy + h1 + 8 + h2 + (dur and 12 or 0) + 8
+    local y4 = cy + h1 + 8 + h2 + 8
+    if dur then
+      local dh = textBox('text', 11, dur, x + 14, y4 - 10, half - 28, c.grey)
+      y4 = y4 + math.ceil(dh) + 2
+    end
     settingsPanel('Affichage', nil, display, x, y4, half)
     settingsPanel('Stratégie', 'gardés d\'une séance à l\'autre', strategy, x + half + 8, cy, w - half - 8)
     cy = math.max(y4 + h4, cy + h3) + 8
@@ -2810,8 +2907,7 @@ local function settingsPage(x, y, w)
     cy = cy + settingsPanel('Quand SetupLab propose', 'setup en piste', proposal, x, cy, w) + 8
     cy = cy + settingsPanel('Calcul', nil, compute, x, cy, w) + 8
     if dur then
-      text('text', 11, fitted('text', 11, dur, w), x, cy - 4, c.grey)
-      cy = cy + 12
+      cy = cy + math.ceil(textBox('text', 11, dur, x, cy - 4, w, c.grey)) + 2
     end
     cy = cy + settingsPanel('Affichage', nil, display, x, cy, w) + 8
     cy = cy + settingsPanel('Stratégie', 'gardés d\'une séance à l\'autre', strategy, x, cy, w) + 8
@@ -2837,10 +2933,10 @@ local function diagPage(x, y, w)
   local app, c = X.app, X.c
   local d = app.discovery
   local cy = y
-  if app.ui.message then cy = cy + messageBar(L.t(app.ui.message), x, cy, w, 'info') + 8 end
+  cy = appMessages(app, x, cy, w)
   local colors = { available = c.go, pending = c.warn, unavailable = c.danger, na = c.grey }
   if d and d.caps then
-    local counts = X.U.capsCounts(d.caps)
+    local counts = d.caps.counts or X.U.capsCounts(d.caps)
     local cols = wideAt(w) and 4 or 2
     local tw = (w - 8 * (cols - 1)) / cols
     local list = { { 'Disponibles', counts.available, c.go }, { 'À confirmer', counts.pending, c.warn },
@@ -2864,7 +2960,7 @@ local function diagPage(x, y, w)
     for i, entry in ipairs(rows) do
       X.ui.setCursor(vec(1, scrX(x + 14), scrY(ry)))
       X.ui.invisibleButton('###cap_' .. i, bsize(w - 28, 22))
-      tip(entry.detail ~= '' and entry.detail or nil)
+      tip2(entry.label, entry.detail ~= '' and entry.detail or nil)
       text('text', 12, fitted('text', 12, L.t(entry.label), nameW - 8), x + 14, ry + 3, c.light)
       local st = up(L.t(CAP_WORDS[entry.status] or entry.status))
       local sw = measure('section', 11, st)
@@ -2938,8 +3034,7 @@ local HELP_MORE = {
     .. 'prochaine course.' },
   { 'Overlay en jeu', '« SetupLab Overlay » (barre d\'apps CSP) : en roulant, mieux ou moins bien que le setup d\'avant sur vos '
     .. 'tours, et les réglages qui ont changé.' },
-  { 'Fichiers', 'SetupLab_Qualif_v1.ini, _Course_Pluie_v3.ini… Essais et versions non gardées partent à la Corbeille. Vos '
-    .. 'fichiers ne sont jamais touchés.' },
+  { 'Fichiers', Config.cleanupHelp },
 }
 
 -- Section « WHK Racing » (2.0.5, demande de Vincent du 06/12/2026) : contenu commun aux applications WHK Racing, dans
@@ -3049,7 +3144,7 @@ local function helpPage(x, y, w)
   Util.call(X.ui.drawImage, 'logo.png', vec(1, scrX(x + 12), scrY(cy + 12)), vec(2, scrX(x + 12 + 76), scrY(cy + 12 + 76)))
   local tx = x + 12 + 76 + 14
   local ty = wide and (cy + (h - 36) / 2) or (cy + 30)
-  local lw = text('display', 34, t1, tx, ty, c.light)
+  local lw = textWidth('display', 34, t1, tx, ty, c.light)
   text('display', 34, t2, tx + lw, ty, c.blue)
   local sx0 = wide and (tx + titleW + 14) or (x + 14)
   local py = wide and (cy + 12) or (cy + 12 + 76 + 12)
@@ -3061,8 +3156,22 @@ local function helpPage(x, y, w)
   -- les 4 étapes
   local cols = wide and 4 or 2
   local sw = (w - 6 * (cols - 1)) / cols
+  -- Sur certaines installations, DirectWrite substitue Segoe UI à Barlow Condensed.
+  -- La hauteur du chiffre et du titre doit alors suivre la police sélectionnée.
+  local titleY = 48
+  for i = 1, #HELP_STEPS do
+    local _, height = measure('display', 44, tostring(i))
+    titleY = math.max(titleY, 8 + height)
+  end
+  local bodyY = titleY + 24
+  for _, s in ipairs(HELP_STEPS) do
+    local height = textBox('button', 20, up(L.t(s[2])), 0, 0, sw - 26, nil, true)
+    bodyY = math.max(bodyY, titleY + height + 2)
+  end
   local stepH = 0
-  for _, s in ipairs(HELP_STEPS) do stepH = math.max(stepH, 74 + textBox('text', 12, L.t(s[3]), 0, 0, sw - 26, c.soft, true)) end
+  for _, s in ipairs(HELP_STEPS) do
+    stepH = math.max(stepH, bodyY + textBox('text', 12, L.t(s[3]), 0, 0, sw - 26, c.soft, true) + 10)
+  end
   for i, s in ipairs(HELP_STEPS) do
     local col, row = (i - 1) % cols, math.floor((i - 1) / cols)
     local sx, sy = x + col * (sw + 6), cy + row * (stepH + 6)
@@ -3070,8 +3179,8 @@ local function helpPage(x, y, w)
     text('display', 44, tostring(i), sx + 13, sy + 6, c.blue)
     local ls = up(L.t(s[1]))
     lab(s[1], sx + sw - 13 - measure('label', 11, ls), sy + 30, c.blueSoft)
-    text('button', 20, up(L.t(s[2])), sx + 13, sy + 48, c.light)
-    textBox('text', 12, L.t(s[3]), sx + 13, sy + 72, sw - 26, c.soft)
+    textBox('button', 20, up(L.t(s[2])), sx + 13, sy + titleY, sw - 26, c.light)
+    textBox('text', 12, L.t(s[3]), sx + 13, sy + bodyY, sw - 26, c.soft)
   end
   cy = cy + math.ceil(#HELP_STEPS / cols) * (stepH + 6) + 2
   -- course, overlay, fichiers
@@ -3164,13 +3273,17 @@ local function overlayInfo(app, U)
   local kind = (r and r.kind) or (app.autoKind and app.autoKind()) or 'quali'
   local e, pending = U.overlaySetup(app, kind)
   -- ce qu'il reste à faire avant la prochaine proposition (affinage en cours, aucune version à essayer)
-  if r and r.active and r.waiting and not pending then info.waiting = r.waiting end
+  if app.loadCheck and app.setupWait then
+    info.waiting = app.setupWait()
+  elseif r and r.active and not pending then
+    info.waiting = r.waiting
+  end
   if e == nil and pending then
     -- départ de votre setup ou du setup par défaut : la version proposée s'annonce
     info.kind, info.pending = kind, pending
     local g = pending.gain or 0
     info.summary = X.U.gainText(g)
-    info.summaryColor = g >= 0 and c.go or c.danger
+    info.summaryColor = gainColor(g)
     if pending.ready == false then
       info.state, info.stateColor = L.f('v%s en préparation', pending.version), c.warn
     else
@@ -3192,7 +3305,7 @@ local function overlayInfo(app, U)
   info.name = e.version and ('v' .. e.version) or tostring(e.file)
   -- verdict sur vos tours (le setup entier)
   local mine, before = U.versionLaps(app, e), U.realLaps(app, e.originFamily, e.bucket)
-  info.tBefore, info.tMine = U.realTime(before, kind), U.realTime(mine, kind)
+  info.tBefore, info.tMine = U.comparisonTime(before, kind), U.comparisonTime(mine, kind)
   local gain = (info.tMine and info.tBefore) and (info.tBefore - info.tMine) or nil
   info.gain = gain
   info.edge = gain and (gain > K.lapTimeEps and c.go or (gain < -K.lapTimeEps and c.danger or c.dim)) or c.blue
@@ -3252,8 +3365,8 @@ local function overlayBar(W, info, win)
   if 34 + brandW + 10 + summaryW <= right then
     Util.call(X.ui.drawImage, 'logo.png', vec(1, scrX(8), scrY(5)), vec(2, scrX(28), scrY(25)))
     tx = 34
-    tx = tx + text('display', 13, 'SETUP', tx, mid('display', 13, 'SETUP'), c.light)
-    tx = tx + text('display', 13, 'LAB', tx, mid('display', 13, 'LAB'), c.blue) + 10
+    tx = tx + textWidth('display', 13, 'SETUP', tx, mid('display', 13, 'SETUP'), c.light)
+    tx = tx + textWidth('display', 13, 'LAB', tx, mid('display', 13, 'LAB'), c.blue) + 10
   end
   local st = up(L.t(info.state or ''))
   local sw = measure('section', 12, st)
@@ -3311,8 +3424,8 @@ local function overlayChanges(list, px, cy, W, H, reserve)
   for i = 1, rows do
     local ch = list[i]
     local g = ch.contribution or 0
-    local gs = (g >= 0 and '-' or '+') .. Util.fmt(math.abs(g), 3):gsub('^0', '')
-    local gc = ch.atBound and c.warn or (g >= 0 and c.go or c.danger)
+    local gs = X.U.compactGain(g)
+    local gc = ch.atBound and c.warn or gainColor(g)
     local gw = measure('mono', 11, gs)
     local vs2 = fromTo(X.U.physicalText(ch.var.kind, ch.from), X.U.physicalText(ch.var.kind, ch.to))
     local v2w = measure('mono', 11, vs2)
@@ -3328,8 +3441,8 @@ local function overlayChanges(list, px, cy, W, H, reserve)
     local n = #list - rows
     local s = L.f(n > 1 and '+ %s autres réglages' or '+ %s autre réglage', n)
     text('text', 12, s, px, cy + 1, c.grey)
-    local rs = (rest >= 0 and '-' or '+') .. Util.fmt(math.abs(rest), 3):gsub('^0', '')
-    text('mono', 11, rs, W - 14 - measure('mono', 11, rs), cy + 1, rest >= 0 and c.go or c.danger)
+    local rs = X.U.compactGain(rest)
+    text('mono', 11, rs, W - 14 - measure('mono', 11, rs), cy + 1, gainColor(rest))
     cy = cy + 19
   end
   return cy
@@ -3471,7 +3584,7 @@ local function overlayPending(app, U, info, W, top, H)
   else
     local gw = measure('display', 22, gs)
     text('display', 26, fitted('display', 26, up(L.f('v%s prête', p.version)), W - 28 - gw - 12), px, cy, c.blue)
-    text('display', 22, gs, W - 14 - gw, cy + 3, g >= 0 and c.go or c.danger)
+    text('display', 22, gs, W - 14 - gw, cy + 3, gainColor(g))
     cy = cy + 34
     -- prête avant le départ, puis course lancée : proposée à l'arrivée ; course terminée : à valider pour la prochaine
     local nextText = U.raceRun(app) and L.f('v%s vous sera proposée à l\'arrivée, pour votre prochaine course.', p.version)
@@ -3566,8 +3679,8 @@ function M.debug(host, app, U)
   local c = X.c
   rect(-origin.x / X.s, -origin.y / X.s, (size.x - origin.x) / X.s, (size.y - origin.y) / X.s, c.bg)
   local s, p = app.scheduler.stats, app.perf
-  local sw = text('display', 18, 'SETUP', 0, 0, c.light)
-  sw = sw + text('display', 18, 'LAB', sw, 0, c.blue)
+  local sw = textWidth('display', 18, 'SETUP', 0, 0, c.light)
+  sw = sw + textWidth('display', 18, 'LAB', sw, 0, c.blue)
   text('section', 13, up(L.t('Debug')), sw + 10, 4, c.grey)
   local offset = app.utcOffset and app.utcOffset() or nil
   local info = L.t('horloge') .. ' ' .. (app.clock and tostring(app.clockSource or 'QueryPerformanceCounter')
@@ -3580,34 +3693,59 @@ function M.debug(host, app, U)
   -- garde se chevauchaient)
   local cols = W >= 700 and 3 or 1
   local pw = (W - 8 * (cols - 1)) / cols
-  local panels = {
-    { 'Coût de l\'app par frame', L.f('garde %s ms', app.settings.frameGuardMs or 4), {
-      { 'Dernier', Util.fmt(p.lastMs, 2) .. ' ms' }, { 'Moyen', Util.fmt(p.avgMs, 2) .. ' ms' },
-      { 'Max', Util.fmt(p.maxMs, 2) .. ' ms' } } },
-    { 'Ordonnanceur', nil, {
-      { 'Tranches', tostring(s.slices) }, { 'Dernière · max', Util.fmt(s.lastSliceMs, 2) .. ' · ' .. Util.fmt(s.maxSliceMs, 2) .. ' ms' },
-      { L.f('Au-delà de %s ms', K.sliceAlertMs), tostring(p.slowSlices) }, { 'Unité max', Util.fmt(s.maxUnitMs, 2) .. ' ms' } } },
-    { 'Tâches · garde', nil, {
-      { 'Terminées', tostring(s.completed) }, { 'En échec · annulées', s.failed .. ' · ' .. s.cancelled },
-      { 'Tranches sautées', tostring(p.guardSkips) },
-      { "Réduites (chute d'i/s) · erreurs", p.slowFrames .. ' · ' .. p.errors } } },
-  }
-  local ph = 40 + 4 * 20 + 6
+  -- Les 12 compteurs ont des emplacements fixes. Leurs valeurs et les hauteurs sont actualisées à chaque image.
+  local panels = app.ui.debugPanels
+  if not panels then
+    panels = {
+      { 'Coût de l\'app par frame', nil, { { 'Dernier' }, { 'Moyen' }, { 'Max' }, { 'P95 · P99' } } },
+      { 'Ordonnanceur', nil, { { 'Tranches' }, { 'Dernière · max' }, {}, { 'Unité max' } } },
+      { 'Tâches · garde', nil, { { 'Terminées' }, { 'En échec · annulées' }, { 'Tranches sautées' },
+        { "Réduites (chute d'i/s) · erreurs" } } },
+    }
+    app.ui.debugPanels = panels
+  end
+  panels[1][2] = L.f('garde %s ms', app.settings.frameGuardMs or 4)
+  local costs, slices, tasks = panels[1][3], panels[2][3], panels[3][3]
+  costs[1][2], costs[2][2] = Util.fmt(p.lastMs, 2) .. ' ms', Util.fmt(p.avgMs, 2) .. ' ms'
+  costs[3][2], costs[4][2] = Util.fmt(p.maxMs, 2) .. ' ms', U.frameStats(app)
+  slices[1][2] = tostring(s.slices)
+  slices[2][2] = Util.fmt(s.lastSliceMs, 2) .. ' · ' .. Util.fmt(s.maxSliceMs, 2) .. ' ms'
+  slices[3][1], slices[3][2] = L.f('Au-delà de %s ms', K.sliceAlertMs), tostring(p.slowSlices)
+  slices[4][2] = Util.fmt(s.maxUnitMs, 2) .. ' ms'
+  tasks[1][2], tasks[2][2] = tostring(s.completed), s.failed .. ' · ' .. s.cancelled
+  tasks[3][2], tasks[4][2] = tostring(p.guardSkips), p.slowFrames .. ' · ' .. p.errors
+  local ph, top = 0, 32
+  for _, it in ipairs(panels) do
+    local gw = it[2] and (measure('label', 11, up(L.t(it[2]))) + 10) or 0
+    it.title, it.width = up(L.t(it[1])), pw - 24 - gw
+    it.titleH = textBox('label', 11, it.title, 0, 0, it.width, nil, true)
+    top = math.max(top, math.ceil(it.titleH) + 16)
+    local height = 8
+    for _, kv in ipairs(it[3]) do
+      -- Le texte peut changer sans changer de largeur. La géométrie reste calculée avec les dimensions courantes.
+      kv.label, kv.valueW = L.t(kv[1]), measure('mono', 12, kv[2])
+      kv[3] = math.max(60, pw - 34 - kv.valueW)
+      kv[5] = textBox('text', 12, kv.label, 0, 0, kv[3], nil, true)
+      kv[4] = math.max(20, math.ceil(kv[5]) + 3)
+      height = height + kv[4]
+    end
+    ph = math.max(ph, height)
+  end
+  ph = ph + top
   for i, it in ipairs(panels) do
     local col, row = (i - 1) % cols, math.floor((i - 1) / cols)
     local px, py = col * (pw + 8), cy + row * (ph + 8)
     panel(px, py, px + pw, py + ph)
-    local gw = it[2] and (measure('label', 11, up(L.t(it[2]))) + 10) or 0
-    text('label', 11, fitted('label', 11, up(L.t(it[1])), pw - 24 - gw), px + 12, py + 10, c.grey)
+    textBox('label', 11, it.title, px + 12, py + 10, it.width, c.grey, false, it.titleH)
     if it[2] then
       local gs = up(L.t(it[2]))
       lab(it[2], px + pw - 12 - measure('label', 11, gs), py + 10)
     end
-    local ry = py + 32
+    local ry = py + top
     for _, kv in ipairs(it[3]) do
-      text('text', 12, fitted('text', 12, L.t(kv[1]), pw - 120), px + 12, ry, c.soft)
-      text('mono', 12, kv[2], px + pw - 12 - measure('mono', 12, kv[2]), ry + 1, c.light)
-      ry = ry + 20
+      textBox('text', 12, kv.label, px + 12, ry, kv[3], c.soft, false, kv[5])
+      text('mono', 12, kv[2], px + pw - 12 - kv.valueW, ry + 1, c.light)
+      ry = ry + kv[4]
     end
   end
   cy = cy + math.ceil(#panels / cols) * (ph + 8)
@@ -3616,26 +3754,33 @@ function M.debug(host, app, U)
   lab('Journal', 0, cy + 2)
   text('mono', 11, js, W - measure('mono', 11, js), cy + 2, c.grey)
   cy = cy + 20
-  local entries = Util.logEntries(app.log)
-  -- seules les lignes visibles sont dessinées ; les autres comptent pour la hauteur (mesures en cache)
+  -- Les entrées changent à chaque évolution du journal ou de la langue. Conserver une seule mise en page.
+  local entries = U.debugEntries(app)
+  local rows = app.ui.debugLayout
+  if not rows or rows.entries ~= entries or rows.width ~= W or rows.scale ~= X.s or rows.skin ~= X.S then
+    rows = { entries = entries, width = W, scale = X.s, skin = X.S }
+    for i, e in ipairs(entries) do
+      local code = up(tostring(e.code))
+      local cx = 80 + measure('section', 11, e.level)
+      local lx = cx + measure('mono', 11, code) + 10
+      local height = textBox('text', 12, e.message, lx, 0, W - lx, nil, true)
+      rows[i] = { cx = cx, lx = lx, code = code, height = height, line = math.max(16, height) }
+    end
+    app.ui.debugLayout = rows
+  end
   local okY, scroll = Util.call(ui.getScrollY)
   local top = (okY and Util.isFinite(scroll)) and scroll or nil
   local bottom = top and (top + size.y) or nil
   for i = #entries, 1, -1 do
-    local e = entries[i]
-    local code = up(tostring(e.code))
-    local lx = 70 + measure('section', 11, e.level) + 10 + measure('mono', 11, code) + 10
-    local msg = L.t(e.text)
-    local lh = math.max(16, textBox('text', 12, msg, lx, cy, W - lx, c.light, true))
+    local e, pos = entries[i], rows[i]
     local y0 = scrY(cy)
-    if top == nil or (y0 + lh * X.s >= top and y0 <= bottom) then
-      text('mono', 11, Util.fmt(e.t, 1) .. ' s', 0, cy + 1, c.grey)
-      local cx = 70
-      cx = cx + text('section', 11, e.level, cx, cy + 1, c[LEVEL_COLORS[e.level] or 'grey']) + 10
-      text('mono', 11, code, cx, cy + 1, c.soft)
-      textBox('text', 12, msg, lx, cy, W - lx, c.light)
+    if top == nil or (y0 + pos.line * X.s >= top and y0 <= bottom) then
+      text('mono', 11, e.stamp, 0, cy + 1, c.grey)
+      text('section', 11, e.level, 70, cy + 1, c[LEVEL_COLORS[e.level] or 'grey'])
+      text('mono', 11, pos.code, pos.cx, cy + 1, c.soft)
+      textBox('text', 12, e.message, pos.lx, cy, W - pos.lx, c.light, false, pos.height)
     end
-    cy = cy + lh + 4
+    cy = cy + pos.line + 4
   end
   ui.setCursor(vec(1, scrX(0), scrY(cy)))
   ui.dummy(bsize(W, 1))

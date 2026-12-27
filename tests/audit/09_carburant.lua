@@ -55,6 +55,7 @@ tests['RB05 course normale, réserve et arrondi au cran supérieur'] = function(
 end
 tests['RB06 impossibilité de respecter une durée maximale de relais'] = function()
   local tours,regles=Opt.ruleStintCap(6,{ruleMaxStintMin=1},110)
-  return nil,fmt('limite=%.0f s, tour prévu=110 s, borne appliquée=%d tour',regles.maxStintMin*60,tours)
+  return tours == 1 and regles.impossible == true and Opt.strategyBlocker({ race = { rules = regles } }) ~= nil,
+    fmt('limite=%.0f s, tour prévu=110 s, diagnostic=%s', regles.maxStintMin*60, tostring(regles.problem))
 end
 return tests

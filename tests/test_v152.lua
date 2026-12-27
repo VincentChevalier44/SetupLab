@@ -98,11 +98,10 @@ local function raceGoesOn(withMemory)
   -- se charge avant l'arrivée (test_race_session.lua)
   h.sim.isSessionStarted = false
   app.settings.refineMinLaps, app.settings.refineInstantFirst, app.settings.optBudgetEvalsC = 0, false, 300
-  local folder = folderOf(h)
   if withMemory then
     Fake.raceReady(h, app, 12)
   else
-    h.written[folder .. '/SetupLab_Qualif_v4.ini'] = h.ac.stringifyCurrentSetup(true, false)
+    Fake.validated(h, app, 'SetupLab_Qualif_v4.ini', h.ac.stringifyCurrentSetup(true, false), 4)
     app.handleIntents({ raceLaps = 12 })
   end
   app.qualiScan = nil
@@ -160,35 +159,39 @@ tests['RV02 calcul de course demandé : un affinage de course repris calcule tou
 end
 
 -- Relecture n° 3 : clé du cache des setups de qualification (même nombre de fichiers, noms de même longueur).
-tests['RV03 setups de qualification : liste à jour après un essai remplacé par un autre de même longueur de nom'] = function()
+tests['RV03 liste actualisée après le remplacement par un autre nom de même longueur, essais exclus'] = function()
   local h, app = ready({ session = 1 })
   local folder = folderOf(h)
   local text = h.ac.stringifyCurrentSetup(true, false)
   h.written[folder .. '/SetupLab_Qualif_v3_essai.ini'] = text
-  app.written['SetupLab_Qualif_v3_essai.ini'] = 'x'
-  app.writtenGen = app.writtenGen + 1 -- 1.5.11 : chaque écriture de SetupLab compte (clé des fichiers écrits)
-  app.qualiScan = nil
+  app.written['SetupLab_Qualif_v3_essai.ini'] = require('src/util').hashString(text)
+  app.writtenGen = app.writtenGen + 1
   frames(h, 3)
-  T.eq(app.qualiFiles()[1].file, 'SetupLab_Qualif_v3_essai.ini')
-  h.written[folder .. '/SetupLab_Qualif_v3_essai.ini'] = nil
-  app.written['SetupLab_Qualif_v3_essai.ini'] = nil
-  h.written[folder .. '/SetupLab_Qualif_v4_essai.ini'] = text
-  app.written['SetupLab_Qualif_v4_essai.ini'] = 'y'
+  T.eq(#app.qualiFiles(), 0, 'essai exclu même si écrit ici')
+  Fake.validated(h, app, 'SetupLab_Qualif_v3.ini', text, 3)
+  frames(h, 3)
+  T.eq(app.qualiFiles()[1].file, 'SetupLab_Qualif_v3.ini')
+  h.written[folder .. '/SetupLab_Qualif_v3.ini'] = nil
+  app.written['SetupLab_Qualif_v3.ini'] = nil
+  local oldScan = app.qualiScan
+  Fake.validated(h, app, 'SetupLab_Qualif_v4.ini', text, 4)
+  app.qualiScan = oldScan
   app.writtenGen = app.writtenGen + 1
   frames(h, 3)
   local list = app.qualiFiles()
   T.eq(#list, 1)
-  T.eq(list[1].file, 'SetupLab_Qualif_v4_essai.ini', 'liste relue')
+  T.eq(list[1].file, 'SetupLab_Qualif_v4.ini', 'liste relue')
 end
 
 -- Relecture n° 3 et 6 : 50 versions, la plus récente dans la voiture ; les plus récentes d'abord, quelques fichiers lus par
 -- image (pas d'à-coup), la plus récente reconnue dès la première image.
 tests['RV04 50 versions : les plus récentes gardées, lecture étalée, la v50 reconnue tout de suite'] = function()
   local h, app = ready({ session = 1, skin = true })
-  local folder = folderOf(h)
   local text = h.ac.stringifyCurrentSetup(true, false)
-  for v = 1, 49 do h.written[folder .. '/SetupLab_Qualif_v' .. v .. '.ini'] = otherSetup(text) end
-  h.written[folder .. '/SetupLab_Qualif_v50.ini'] = text
+  for v = 1, 49 do
+    Fake.validated(h, app, 'SetupLab_Qualif_v' .. v .. '.ini', otherSetup(text) .. '\n; v' .. v .. '\n', v)
+  end
+  Fake.validated(h, app, 'SetupLab_Qualif_v50.ini', text, 50)
   app.handleIntents({ raceLaps = 12 })
   local load, reads = h.io.load, 0
   h.io.load = function(path, ...)
@@ -216,8 +219,7 @@ end
 -- reconnue : pas de verrou « qualification d'abord » ni de bouton qui annulerait le calcul en attente.
 tests['RV05 pendant une découverte : setup de qualification toujours reconnu'] = function()
   local h, app = ready({ session = 1, skin = true })
-  local folder = folderOf(h)
-  h.written[folder .. '/SetupLab_Qualif_v4.ini'] = h.ac.stringifyCurrentSetup(true, false)
+  Fake.validated(h, app, 'SetupLab_Qualif_v4.ini', h.ac.stringifyCurrentSetup(true, false), 4)
   app.handleIntents({ raceLaps = 12 })
   app.qualiScan = nil
   frames(h, 3)
@@ -275,9 +277,7 @@ end
 tests['RV07 affinage de course sans qualification dans la voiture : il dit de la charger'] = function()
   local h, app = ready({ session = 1, skin = true })
   app.settings.refineMinLaps, app.settings.refineInstantFirst = 2, false
-  local folder = folderOf(h)
-  h.written[folder .. '/SetupLab_Qualif_v4.ini'] = otherSetup(h.ac.stringifyCurrentSetup(true, false))
-  app.qualiScan = nil
+  Fake.validated(h, app, 'SetupLab_Qualif_v4.ini', otherSetup(h.ac.stringifyCurrentSetup(true, false)), 4)
   app.handleIntents({ raceLaps = 12 })
   app.handleIntents({ refineStart = 'race' })
   local r = app.refine
@@ -289,8 +289,7 @@ end
 -- Relecture n° 9 : crans illisibles : aucun setup de qualification « dans la voiture » par erreur.
 tests['RV08 crans illisibles : aucun setup de qualification reconnu à tort'] = function()
   local h, app = ready({ session = 1 })
-  local folder = folderOf(h)
-  h.written[folder .. '/SetupLab_Qualif_v4.ini'] = otherSetup(h.ac.stringifyCurrentSetup(true, false))
+  Fake.validated(h, app, 'SetupLab_Qualif_v4.ini', otherSetup(h.ac.stringifyCurrentSetup(true, false)), 4)
   app.discovery.setup.spinners = {}
   app.qualiScan, app.inCar = nil, nil
   T.eq(#app.qualiFiles(), 0, 'aucune liste sans crans')

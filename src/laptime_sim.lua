@@ -34,16 +34,20 @@ M.LIMIT = { corner = 1, brake = 2, traction = 3, power = 4, shift = 5 }
 
 -- Tampons d'une simulation pour un circuit donné : profils réutilisés d'une évaluation à l'autre et
 -- géométrie précalculée une fois (courbure absolue, dévers vers l'intérieur, trigonométrie).
-function M.new(track)
+function M.new(track, spare, tick)
   local n = track.n
-  local s = { n = n, track = track }
+  -- Seul un tampon explicitement libéré par l'appelant peut être réutilisé. Refaire la géométrie à chaque fois.
+  local s = (spare and spare.n == n) and spare or { n = n }
+  s.track = track
   for _, name in ipairs({ 'vLim', 'vf', 'vb', 'v', 'limit', 'nLoad', 'ayReq', 'powerLimited', 'shifting',
     'kap', 'cphi', 'sphi', 'cth', 'sth', 'kv', 'drsZone', 'vOpen', 'drsOpen', 'balance' }) do
-    local list = {}
+    local list = s[name] or {}
     for k = 1, n do list[k] = 0 end
     s[name] = list
+    if tick then tick() end
   end
   for k = 1, n do
+    if tick and k % K.simTickPoints == 0 then tick() end
     local kap, phiIn = track.kappa[k], track.phi[k]
     if kap < 0 then phiIn = -phiIn end
     s.kap[k] = abs(kap)
@@ -57,6 +61,7 @@ function M.new(track)
     if z.length > 0 then
       s.drsZoneCount = s.drsZoneCount + 1
       for k = 1, n do
+        if tick and k % K.simTickPoints == 0 then tick() end
         if (track.s[k] - z.start) % track.length <= z.length then s.drsZone[k] = 1 end
       end
     end
@@ -181,14 +186,20 @@ local function lateralSpeed(buf, k, aLim)
   return sqrt(max(0, (aLim + G * buf.cth[k] * buf.sphi[k]) / denom))
 end
 
--- Adhérence longitudinale restante (ellipse) au point k pour la vitesse v. Renvoie le facteur,
--- la charge normale, l'accélération latérale demandée et la capacité latérale.
-local function remaining(buf, eff, k, v)
+-- La phase finale a besoin de la charge et de la demande, sans recalculer la capacité du pneu.
+local function lateralDemand(buf, k, v)
   local v2, cphi, sphi, cth = v * v, buf.cphi[k], buf.sphi[k], buf.cth[k]
   local kap = buf.kap[k]
   local n = cth * cphi + v2 * (kap * sphi + buf.kv[k]) / G
   local ay = abs(v2 * kap * cphi - G * cth * sphi)
   if n <= 0.05 then n = 0.05 end
+  return n, ay
+end
+
+-- Adhérence longitudinale restante (ellipse) au point k pour la vitesse v. Renvoie le facteur,
+-- la charge normale, l'accélération latérale demandée et la capacité latérale.
+local function remaining(buf, eff, k, v)
+  local n, ay = lateralDemand(buf, k, v)
   local cap = lookup2(eff.ay, eff, v, n)
   local r = cap > 1e-9 and ay / cap or 1
   if r >= 1 then return 0, n, ay, cap end
@@ -197,12 +208,13 @@ end
 
 -- Simulation complète. opts : { startSpeed = vitesse de départ d'un tracé ouvert (m/s),
 -- tick = rendu coopératif, ersMask = déploiement de l'ERS par point (0–1, voiture configurée avec un
--- plan ERS) }. Renvoie un résumé ; les profils restent dans buf.
-function M.run(track, eff, buf, opts)
+-- plan ERS) }. Le mode timeOnly du relais conserve la même intégration et omet le bilan par point.
+-- Le mode complet fournit aussi les profils dans buf. Une demande de bilan d'équilibre garde toujours ce mode.
+function M.run(track, eff, buf, opts, timeOnly)
   opts = opts or {}
   local tick = opts.tick or function() end
   local N, ds, mass = track.n, track.ds, eff.mass
-  if buf == nil or buf.track ~= track then buf = M.new(track) end
+  if buf == nil or buf.track ~= track then buf = M.new(track, nil, opts.tick) end
   local sth = buf.sth
   local vLim, vf, vb, v, limit = buf.vLim, buf.vf, buf.vb, buf.v, buf.limit
   local ersMask = eff.ersOn and opts.ersMask or nil
@@ -335,13 +347,21 @@ function M.run(track, eff, buf, opts)
     if value > vMax then vMax = value end
   end
   local segments = closed and N or N - 1
+  if timeOnly and not recordBalance then
+    for k = 1, segments do
+      if k % K.simTickPoints == 0 then tick() end
+      local k2 = k < N and k + 1 or 1
+      time = time + 2 * ds / max(K.simMinSpeed, v[k] + v[k2])
+    end
+    return { time = time }, buf
+  end
   for k = 1, segments do
     if k % K.simTickPoints == 0 then tick() end
     local k2 = k < N and k + 1 or 1
     local speed = v[k]
     local dt = 2 * ds / max(K.simMinSpeed, speed + v[k2])
     time = time + dt
-    local _, n, ay = remaining(buf, eff, k, speed)
+    local n, ay = lateralDemand(buf, k, speed)
     buf.nLoad[k], buf.ayReq[k] = n, ay
     local code
     if vb[k] < vf[k] - 1e-6 then

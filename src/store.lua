@@ -57,23 +57,31 @@ M.SCHEMAS = {
     noname = FLAG },
   -- versions de qualification validées (1.5.3, décision de Vincent du 02/11/2026 : la course part de l'une d'elles,
   -- d'un lancement d'AC à l'autre) ; clé : voiture, circuit, disposition, « qualif », empreinte du fichier
-  ver = { file = { 'string' }, hash = HASH, version = { 'number', 0, 1000 }, stamp = STAMP },
+  ver = { file = { 'string' }, hash = HASH, version = { 'number', 0, 1000 }, wet = FLAG, stamp = STAMP },
   -- nombre de tours de la course saisi (décision de Vincent du 26/10/2026), gardé par voiture et circuit
   rlaps = { laps = { 'number', 1, 500 }, stamp = STAMP },
 }
 
--- Morceau de clé : identifiant sûr en UTF-8 bien formé (la valeur stockée est une ligne de texte), ou entier.
+-- CSP enregistre le texte dans un INI. « ? » est interdit dans les noms de dossiers Windows, donc le
+-- codage des ponctuations est sans ambiguïté et les identifiants ordinaires conservent leurs clés.
+local escape = { ["'"] = '?27', ['"'] = '?22', [';'] = '?3B' }
+local escaped = { ['?27'] = '_', ['?22'] = '_', ['?3B'] = '_' }
+
 local function keyPart(text)
-  return (Util.isSafeId(text) and Util.isUtf8(text)) or text:match('^%-?%d+$') ~= nil
+  if #text > 3 * Util.LIMITS.idChars or text:find("['\";]") then return false end
+  if text:find('?', 1, true) then text = text:gsub('%?%x%x', escaped) end
+  return Util.isSafeId(text) and Util.isUtf8(text)
 end
 
--- Clé d'entrée : genre puis identifiants sûrs (voiture, circuit, composé…), séparés par « : ». Apostrophe, guillemet et
--- point-virgule remplacés par « _ » : CSP écrit la valeur entre apostrophes dans son fichier INI, l'un d'eux pourrait
--- couper toute la ligne à la relecture (dossier de mod « …_'22 »).
 function M.entryKey(kind, ...)
+  if type(kind) ~= 'string' or not kind:match('^[%a_]+$') then return nil end
   local parts = { kind }
-  for _, id in ipairs({ ... }) do
-    local text = tostring(id):gsub("['\";]", '_')
+  for i = 1, select('#', ...) do
+    local id = select(i, ...)
+    if type(id) ~= 'string' and not Util.isFinite(id) then return nil end
+    local text = tostring(id)
+    if #text > Util.LIMITS.idChars or text:find('?', 1, true) then return nil end
+    text = text:gsub("['\";]", escape)
     if not keyPart(text) then return nil end
     parts[#parts + 1] = text
   end
@@ -128,6 +136,7 @@ local function validField(kind, field, value)
     return value
   end
   if type(value) ~= 'string' or #value > K.storeMaxString or not value:match('^[%w_%-%. ]*$') then return nil end
+  if field == 'file' and not Util.isSetupFile(value) then return nil end
   return value
 end
 
@@ -172,7 +181,8 @@ function M.parse(text)
   local entries, rejected = {}, 0
   if type(text) ~= 'string' or text == '' then return entries, nil end
   if #text > K.storeMaxBytes then return entries, 'contenu trop volumineux : ignoré', true end
-  local version = tonumber(text:match('^setuplab%-store (%d+)'))
+  local head = text:match('^([^|]+)') or ''
+  local version = tonumber(head:match('^setuplab%-store (%d+)$'))
   if version == nil then return entries, 'en-tête absent : contenu ignoré', true end
   if version > M.VERSION then return entries, 'version ' .. version .. ' plus récente que l\'app : contenu ignoré', true end
   if version < 1 then return entries, 'version ' .. version .. ' inconnue : contenu ignoré', true end
@@ -208,10 +218,11 @@ function M.open(host)
   -- audit F06 (21/12/2026) : l'écriture n'est ouverte qu'après une lecture réussie et un format reconnu ; sinon la séance
   -- reste en mémoire (rien n'est écrit) et l'état sur le disque reste intact (retour d'une version plus récente compris)
   local okGet, text = call(function() return value:get() end)
-  if not okGet then
+  if not okGet or type(text) ~= 'string' then
     store.status, store.reason = 'illisible', 'lecture impossible : ' .. tostring(text) .. ' (rien n\'est enregistré)'
     return store
   end
+  store.baseline = text
   local entries, reason, ignored = M.parse(text)
   store.entries, store.reason = entries, reason
   if ignored then
@@ -259,7 +270,7 @@ end
 
 -- Enregistre une entrée (champs validés un par un, les autres ignorés) ; purge si trop gros.
 function M.put(store, key, fields, now)
-  if key == nil then return false end
+  if type(key) ~= 'string' or not validKey(key) then return false end
   local kind = kindOf(key)
   local entry, count = {}, 0
   for field, value in pairs(fields) do
@@ -351,23 +362,79 @@ function M.purge(store)
   return text
 end
 
--- Écrit les entrées (CSP écrit sur disque quelques secondes plus tard). Renvoie vrai si écrit.
--- Après un échec, nouvel essai 30 appels plus tard (environ 30 s) : jamais de sérialisation à chaque appel.
-function M.flush(store, force)
+-- CSP enregistre sur disque en différé. La confirmation porte sur la valeur relue via ac.storage.
+function M.notice(store)
+  if not store or store.status ~= 'ouvert' then return 'Mémoire indisponible. Modifications limitées à cette séance.' end
+  if store.conflict then return 'Mémoire modifiée ailleurs. Écriture suspendue pour préserver les données.' end
+  if store.failed then return 'Échec de sauvegarde. Modifications en attente dans cette séance.' end
+  if store.dirty and store.requested then return 'Sauvegarde en attente.' end
+  return nil
+end
+
+local function truncated(content, text)
+  return type(content) == 'string' and #content < #text and text:sub(1, #content) == content
+end
+
+-- Le stockage a pu changer après son ouverture. Une lecture impossible ou une autre valeur suspend l'écriture.
+-- Si CSP vient de tronquer notre texte, une seconde lecture précède la tentative de restauration.
+local function commit(store, text, canWrite)
+  local function read() return store.value:get() end
+  local function write(data) return store.value:set(data) end
+  local ok, before = call(read)
+  if not ok or type(before) ~= 'string' then return 'relecture impossible' end
+  if before == text then return nil end
+  if before ~= store.baseline and before ~= store.partial then
+    store.conflict = true
+    return 'mémoire modifiée depuis son ouverture'
+  end
+  store.conflict = nil
+  if canWrite and not canWrite() then return 'écriture suspendue' end
+  local sent, response = call(write, text)
+  local checked, after = call(read)
+  if sent and response ~= false and checked and after == text then return nil end
+  local original = store.baseline
+  if checked and after ~= original and truncated(after, text) and original and #original <= K.storeMaxBytes then
+    store.partial = after
+    local reread, same = call(read)
+    if reread and same == after and (not canWrite or canWrite()) then
+      call(write, original)
+      local seen, recovered = call(read)
+      if seen and recovered == original then
+        store.partial = nil
+      elseif seen and truncated(recovered, original) then
+        store.partial = recovered
+      end
+    end
+  end
+  if not sent or response == false then return sent and 'écriture refusée par CSP' or tostring(response) end
+  return 'relecture différente du contenu écrit'
+end
+
+function M.flush(store, force, canWrite)
   if not (store.dirty and store.value) then return false end
   if not force and (store.wait or 0) > 0 then
     store.wait = store.wait - 1
     return false
   end
-  local text = M.purge(store)
-  local ok, why = call(function() store.value:set(text) end)
-  if not ok then
-    store.reason, store.wait, store.failed = tostring(why), 30, true
+  -- Préparer la purge sans perdre les entrées en mémoire si l'écriture échoue.
+  local pending = { entries = {} }
+  for key, entry in pairs(store.entries) do pending.entries[key] = entry end
+  local text = M.purge(pending)
+  local why = commit(store, text, canWrite)
+  if why then
+    store.reason, store.wait, store.failed = why, 30, true
     return false
   end
+  if pending.purged then
+    store.purged = store.purged or {}
+    for _, key in ipairs(pending.purged) do
+      store.entries[key] = nil
+      store.purged[#store.purged + 1] = key
+    end
+  end
+  store.baseline, store.partial, store.conflict = text, nil, nil
   if store.failed then store.reason, store.failed = nil, nil end
-  store.wait = 0
-  store.dirty = false
+  store.wait, store.dirty, store.requested = 0, false, nil
   return true
 end
 

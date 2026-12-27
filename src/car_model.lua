@@ -14,6 +14,7 @@
 -- d'AC sont absorbés par la calibration (§9) ; ce modèle n'est pas fidèle par construction.
 
 local Util = require('src/util')
+local Conditions = require('src/conditions')
 local Ers = require('src/ers')
 local Config = require('src/config')
 local K = Config.K
@@ -84,13 +85,14 @@ local function readTyre(car, section, thermal)
   return t
 end
 
-function M.readCompounds(car)
+function M.readCompounds(car, tick)
   local list = {}
   local tyres = car.ini['tyres.ini']
   if tyres == nil then return list end
   for i = 0, K.maxCompounds - 1 do
     local suffix = i == 0 and '' or ('_' .. i)
     if tyres.sections['FRONT' .. suffix] == nil then break end
+    if tick then tick() end
     local front = readTyre(car, 'FRONT' .. suffix, 'THERMAL_FRONT' .. suffix)
     local rear = readTyre(car, 'REAR' .. suffix, 'THERMAL_REAR' .. suffix)
     if front and rear then
@@ -225,10 +227,7 @@ function M.wetSurfaceFactor(tyre, wetness)
 end
 
 -- H26 : eau sous les pneus (mm) : mesurée sur un tour mouillé, sinon supposée d'après l'eau de la piste.
-function M.waterDepth(conditions)
-  if Util.isFinite(conditions.waterMm) then return max(0, conditions.waterMm) end
-  return Util.clamp(Util.finiteOr(conditions.water, 0), 0, 1) * K.wetWaterDepthMax
-end
+M.waterDepth = Conditions.depth
 
 -- H26 : aquaplanage : perte d'adhérence en v² au-delà de l'eau que les rainures évacuent.
 function M.aquaplaneFactor(tyre, waterMm, v)
@@ -242,7 +241,7 @@ end
 -- piste mouillée, plus froide (piste + K.wetTyreRise, au plus le plateau), selon l'humidité.
 function M.runningTemp(tyre, conditions)
   local op = M.operatingTemp(tyre)
-  local wetness = Util.clamp(Util.finiteOr(conditions and conditions.wetness, 0), 0, 1)
+  local wetness = Conditions.wetness(conditions)
   if wetness <= 0 then return op end
   local road = Util.finiteOr(conditions.roadTemp, Util.finiteOr(conditions.airTemp, 20))
   return op - wetness * max(0, op - (road + K.wetTyreRise))
@@ -268,11 +267,12 @@ function M.readAid(car, section)
 end
 
 -- Ailes (aero.ini) et contrôleurs dynamiques en fonction de la vitesse.
-function M.readAero(car)
+function M.readAero(car, tick)
   local aero = car.ini['aero.ini']
   local wings, controllers, ignored = {}, {}, {}
   if aero == nil then return wings, controllers, ignored end
   for _, section in ipairs(aero.order) do
+    if tick then tick() end
     local index = tonumber(section:match('^WING_(%d+)$'))
     if index then
       local pos = Util.parseNumberList(Util.iniGet(aero, section, 'POSITION') or '', 3) or { 0, 0, 0 }
@@ -339,6 +339,13 @@ function M.readDrs(car, wings)
   local wing = nil
   for _, w in ipairs(wings or {}) do
     if w.index == drs.wing then wing = w end
+  end
+  -- WHK DTM 2026 v5.17. Le script physique désactive entièrement les gains du volet ouvert.
+  -- EFFECT décrit ici un angle de repli. Aucun effet fractionnaire n'est déduit du signe seul.
+  if effect == -4 and car.id == 'whk_dtm_2026' and section == 'WING_4' and wing and wing.name == 'DRS'
+      and wing.angle == 4 and wing.clGain == 1 and wing.cdGain == 1 and wing.cl and wing.cd then
+    drs.rawEffect, drs.scripted, effect = effect, true, 1
+    drs.notes[#drs.notes + 1] = 'WHK DTM 2026 · volet désactivé par le script physique, à confirmer en piste'
   end
   local ignore, zones = tonumber(value('IGNORE_ZONES')), tonumber(value('DRS_ZONES'))
   if effect == nil or not Util.isFinite(effect) or effect < 0 or effect > 1 then
@@ -415,7 +422,7 @@ function M.build(car, state, tick)
   p.wheelbase = source(src, 'wheelbase', iniNum(car, 'suspensions.ini', 'BASIC', 'WHEELBASE'), 'file')
   p.trackF = source(src, 'trackF', iniNum(car, 'suspensions.ini', 'FRONT', 'TRACK'), 'file')
   p.trackR = source(src, 'trackR', iniNum(car, 'suspensions.ini', 'REAR', 'TRACK'), 'file')
-  p.compounds = M.readCompounds(car)
+  p.compounds = M.readCompounds(car, tick)
   p.compoundDefault = iniNum(car, 'tyres.ini', 'COMPOUND_DEFAULT', 'INDEX') or 0
   local first = p.compounds[1]
   if values.cgHeight and values.cgHeight > 0.05 and values.cgHeight < 1.5 then
@@ -426,10 +433,11 @@ function M.build(car, state, tick)
     local hr = first.rear.radius + (iniNum(car, 'suspensions.ini', 'REAR', 'BASEY') or 0)
     p.cgHeight = source(src, 'cgHeight', p.cgFront * hf + (1 - p.cgFront) * hr, 'default')
   end
-  p.wings, p.controllers, p.ignoredControllers = M.readAero(car)
+  p.wings, p.controllers, p.ignoredControllers = M.readAero(car, tick)
   if tick then tick() end
   p.drs = M.readDrs(car, p.wings)
-  p.ers = Ers.read(car)
+  if tick then tick() end
+  p.ers = Ers.read(car, tick)
   if tick then tick() end
   p.torque = lut(car, Util.iniGet(car.ini['engine.ini'], 'HEADER', 'POWER_CURVE'))
   p.limiter = iniNum(car, 'engine.ini', 'ENGINE_DATA', 'LIMITER')
@@ -1267,8 +1275,8 @@ function M.configure(base, setup, conditions, tick, reuse)
   local hotR = hotOf(conditions, compound.rear, setup.pressureR, conditions.hotPressureR, 'R')
   eff.hotF, eff.hotR = hotF, hotR
   -- piste mouillée (H25) : film d'eau, selon la classe du pneu ; l'aquaplanage dépend de la vitesse (plus bas)
-  local wetness = Util.clamp(Util.finiteOr(conditions.wetness, 0), 0, 1)
-  eff.wetness, eff.waterMm = wetness, wetness > 0 and M.waterDepth(conditions) or 0
+  local wetness = Conditions.wetness(conditions)
+  eff.wetness, eff.waterMm = wetness, Conditions.depth(conditions)
   eff.wetF, eff.wetR = M.wetSurfaceFactor(compound.front, wetness), M.wetSurfaceFactor(compound.rear, wetness)
   eff.dF = compound.front.dyRef * grip * eff.wetF * gripMultiplier(compound.front, setup.pressureF, conditions, hotF,
     conditions.tyreTempF, conditions.tyreKmF, conditions.compareIdealF)
@@ -1423,7 +1431,7 @@ function M.configure(base, setup, conditions, tick, reuse)
   -- Première passe, toutes les vitesses : appui, traînée, forces de traction, perte d'adhérence sur la
   -- rugosité ; la vitesse de pointe s'en déduit.
   for i = 1, count do
-    if i % 4 == 0 then tick() end
+    if i % 2 == 0 then tick() end
     local v = (i - 1) * dv
     local l, lf, d, hF, hR = aeroAt(eff, v)
     lift[i], liftFront[i], drag[i] = l, lf, d
@@ -1481,7 +1489,7 @@ function M.configure(base, setup, conditions, tick, reuse)
   local reach = min(count, floor(max(eff.topSpeed, eff.topSpeedOpen or 0, eff.ersTop or 0) / dv) + 2)
   eff.tableReach = reach
   for i = 1, reach do
-    if i % 4 == 0 then tick() end
+    if i % 2 == 0 then tick() end
     local l, lf = lift[i], liftFront[i]
     eff.dF, eff.dR = dF0 * bumpGripF[i], dR0 * bumpGripR[i]
     for j = 1, #loads do
@@ -1510,13 +1518,13 @@ function M.configure(base, setup, conditions, tick, reuse)
     diffTransfer[i] = diffTransfer[reach]
   end
   eff.dF, eff.dR = dF0, dR0
-  if ersOn then Ers.tables(ersSpec, eff) else eff.ersOn = false end
+  if ersOn then Ers.tables(ersSpec, eff, tick) else eff.ersOn = false end
   -- DRS ouvert : adhérence latérale volet ouvert (le freinage et la motricité gardent les tables volet
   -- fermé : le volet se ferme au freinage)
   if eff.drsOn then
     local ayOpen = grid(eff, 'ayOpen', #loads)
     for i = 1, reach do
-      if i % 4 == 0 then tick() end
+      if i % 2 == 0 then tick() end
       eff.dF, eff.dR = dF0 * bumpGripF[i], dR0 * bumpGripR[i]
       for j = 1, #loads do ayOpen[j][i] = lateralLimit(eff, loads[j], liftOpen[i], liftFrontOpen[i], ay[j][i]) end
     end

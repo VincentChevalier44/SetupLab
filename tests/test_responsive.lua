@@ -28,7 +28,7 @@ local TABS = { 'Tour rapide', 'Course', 'Mémoire', 'Mesure', 'Réglages', 'Capa
 -- 1920 × 390 : fenêtre basse, 260 px virtuels de haut à la taille 1,5 (ajout v4 du 17/12/2026)
 local SIZES = { { 390, 390 }, { 663, 646 }, { 760, 700 }, { 1100, 900 }, { 1920, 1000 }, { 1920, 390 } }
 local SCALES = { 0.5, 0.85, 1.5 }
-local OVERLAY = { { 280, 160 }, { 420, 230 }, { 640, 320 } }
+local OVERLAY = { { 280, 30 }, { 280, 160 }, { 420, 230 }, { 640, 320 } }
 local OVERLAY_SCALES = { 0.5, 0.85, 1.5 }
 local MIN_FONT_PX = 5
 
@@ -143,6 +143,13 @@ local function find(seen, s)
   return nil
 end
 
+local function hasLine(seen, part)
+  for _, row in ipairs(seen) do
+    if row[5]:find(part, 1, true) then return true end
+  end
+  return false
+end
+
 local function allPages(h, app, lang, state)
   -- état stable avant de dessiner (après un chargement, SetupLab relance la découverte)
   T.ok(waitFor(h, function() return app.discoveryState == 'done' and app.loadCheck == nil end), 'état stable : ' .. state)
@@ -168,6 +175,11 @@ local function allPages(h, app, lang, state)
         end
       end
       -- disposition : les pneus à droite à partir de 760 px, sous les autres panneaux en dessous
+        if tab == 'Course' and state == 'course' then
+          T.ok(hasLine(seen, '% ' .. L.t('au départ')), 'marge de carburant complète (' .. where .. ')')
+          T.ok(hasLine(seen, L.t('km virtuels par tour') .. ' ('), 'source de l’usure visible (' .. where .. ')')
+          T.ok(hasLine(seen, '.ini · ' .. L.t('à la validation')), 'aperçu complet du nom de fichier (' .. where .. ')')
+        end
       if tab == 'Tour rapide' and state == 'essai' then
         local b = find(seen, tyres)
         T.ok(b ~= nil, 'panneau des pneus affiché (' .. where .. ')')
@@ -192,7 +204,8 @@ local function allPages(h, app, lang, state)
     for _, size in ipairs(SIZES) do
       if size[1] <= 1100 then
         draw(h, 'debug', size[1], size[2], nil, scale)
-        check(h, size[1], lang .. ' ' .. state .. ' Debug ' .. size[1] .. ' px, texte ' .. scale)
+        local seen = check(h, size[1], lang .. ' ' .. state .. ' Debug ' .. size[1] .. ' px, texte ' .. scale)
+        T.ok(find(seen, L.t("Réduites (chute d'i/s) · erreurs")), 'deux compteurs identifiables, même en petite fenêtre')
       end
     end
   end
@@ -250,6 +263,7 @@ for _, lang in ipairs({ 'fr', 'en', 'es', 'it', 'de' }) do
       if raceId then break end
     end
     T.ok(raceId ~= nil, 'course depuis la qualif validée proposée')
+    T.no(app.raceWaiting(), 'aucun départ pendant une relecture')
     h.click = raceId
     draw(h, 'main', 900, 700, 'Course')
     h.click = nil
@@ -257,6 +271,20 @@ for _, lang in ipairs({ 'fr', 'en', 'es', 'it', 'de' }) do
     T.ok(waitFor(h, function() return app.race ~= nil and app.race.state == 'done' end), 'calcul de course')
     pits(h)
     allPages(h, app, lang, 'course')
+    -- Le détail est construit dans le contrôleur (AX23). Le titre du tableau doit respecter le même constat.
+    local titles = {
+      fr = { 'INCOMPLÈTE', 'NON ÉCRIT', 'RELU' },
+      en = { 'INCOMPLETE', 'NOT WRITTEN', 'READ BACK' },
+      es = { 'INCOMPLETA', 'NO ESCRITO', 'RELEÍDO' },
+      it = { 'INCOMPLETA', 'NON SCRITTO', 'RILETTO' },
+      de = { 'UNVOLLSTÄNDIG', 'NICHT GESCHRIEBEN', 'ZURÜCKGELESEN' },
+    }
+    for i, title in ipairs(titles[lang]) do
+      app.pitStrategy = { ok = i == 3, note = 'PRESSURE_LF 25', result = { done = i == 2 and {} or { {} } } }
+      draw(h, 'main', 390, 390, 'Course', 0.5)
+      local seen = check(h, 390, lang .. ' état du menu d’arrêt')
+      T.ok(find(seen, title), 'état affiché attendu ' .. title)
+    end
   end
 end
 

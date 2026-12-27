@@ -117,12 +117,14 @@ tests['TR01 Essayer met la version dans la voiture ; l\'essai part à la Corbeil
   T.eq(app.perf.errors, 0)
 end
 
-tests['TR02 Recommencer : l\'essai refusé cède la place au setup d\'avant (copie de sauvegarde), sans nouvelle copie'] = function()
+tests['TR02 Recommencer restaure le setup précédent et protège le contenu d’un essai déjà rangé'] = function()
   local h, app, r, e = v1Ready()
   local before = liveValues(app, h)
   tryLoaded(h, app, r, e)
   T.no(sameValues(liveValues(app, h), before), 'l\'essai a changé le setup')
   local copies = #backups(h)
+  local trial = h.ac.stringifyCurrentSetup(true, false)
+  -- Le fichier temporaire, s'il existe encore, doit partir à la Corbeille après la confirmation.
   app.handleIntents({ refineJudge = { version = e.version, verdict = 'écarter' } })
   T.eq(e.status, 'écartée', tostring(app.ui.message))
   T.eq(h.loadCalls[#h.loadCalls], e.before.path, 'le setup d\'avant est remis dans la voiture')
@@ -130,7 +132,11 @@ tests['TR02 Recommencer : l\'essai refusé cède la place au setup d\'avant (cop
   T.ok(app.loadTest and app.loadTest.ok, tostring(app.loadTest and app.loadTest.reason))
   local same, name = sameValues(liveValues(app, h), before)
   T.ok(same, 'votre setup d\'avant, réglage ' .. tostring(name))
-  T.eq(#backups(h), copies, 'pas de copie de l\'essai (mis par SetupLab, sans retouche)')
+  local after = backups(h)
+  T.eq(#after, copies + 1, 'copie nécessaire si le fichier précédent a disparu ou est en attente de rangement')
+  local kept = false
+  for _, path in ipairs(after) do if h.written[path] == trial then kept = true end end
+  T.ok(kept, 'le setup remplacé reste récupérable')
   T.eq(app.perf.errors, 0)
 end
 
@@ -150,6 +156,8 @@ tests['TR03 Valider après Modifier… : la version gardée remplace l\'essai da
   T.ok(refused, 'au moins deux réglages changés')
   local loads = #h.loadCalls
   app.handleIntents({ refineJudge = { version = e.version, verdict = 'valider' } })
+  T.ok(waitFor(h, function() return e.status == 'validée' or e.selectionError end, 1500), tostring(app.ui.message))
+  T.no(e.selectionError, tostring(e.selectionError))
   T.eq(e.status, 'validée', tostring(app.ui.message))
   T.eq(#h.loadCalls, loads + 1, 'version gardée chargée en un clic')
   T.eq(h.loadCalls[#h.loadCalls], folderOf(h) .. '/' .. e.file)
@@ -308,7 +316,10 @@ tests['RC02 qualif validée lors d\'un lancement précédent d\'AC : toujours ch
   -- fichier modifié depuis : plus proposé au chargement (D8)
   h.written[folderOf(h) .. '/' .. e.file] = h.written[folderOf(h) .. '/' .. e.file] .. '\n; retouche\n'
   nudge(h, app)
-  T.no(choiceOf(h, app, e.file).loadable, 'fichier modifié : pas chargeable')
+  for _, choice in ipairs(app.raceChoices()) do T.no(choice.file == e.file, 'fichier modifié écarté de la liste') end
+  local before = #h.loadCalls
+  app.handleIntents({ raceFrom = e.file })
+  T.eq(#h.loadCalls, before, 'jamais chargé une fois modifié')
   T.eq(app.perf.errors, 0)
 end
 
@@ -403,6 +414,8 @@ tests['FL03 réglage refusé puis version gardée chargée : le refus reste gard
   end
   T.ok(refused, 'au moins deux réglages changés')
   app.handleIntents({ refineJudge = { version = e.version, verdict = 'valider' } })
+  T.ok(waitFor(h, function() return e.status == 'validée' or e.selectionError end, 1500), tostring(app.ui.message))
+  T.no(e.selectionError, tostring(e.selectionError))
   T.ok(waitFor(h, function()
     return app.loadCheck == nil and app.discoveryState == 'done' and not (app.refine and app.refine.needsDiscovery)
   end))
@@ -453,6 +466,8 @@ tests['FL06 répartition de freinage refusée puis « Valider » : la version ga
   app.handleIntents({ effect = { version = e.version, key = 'brakeBias', keep = false } })
   local loads = #h.loadCalls
   app.handleIntents({ refineJudge = { version = e.version, verdict = 'valider' } })
+  T.ok(waitFor(h, function() return e.status == 'validée' or e.selectionError end, 1500), tostring(app.ui.message))
+  T.no(e.selectionError, tostring(e.selectionError))
   T.eq(e.status, 'validée', tostring(app.ui.message))
   local keptBias = app.setupValues(e.text).FRONT_BIAS
   if keptBias ~= trialBias then

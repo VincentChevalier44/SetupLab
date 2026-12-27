@@ -17,7 +17,7 @@ tests['CO01 une version partielle possède son modèle physique et son gain prop
   essayer(h,a,e)
   wait(h,function() return not r.needsDiscovery and a.discoveryState=='done' end,true)
   local essai = e.signature
-  local initial = e.gain
+  local initial, full = e.gain, e.deltas
   local item
   for _, g in ipairs(e.groups) do
     for _, it in ipairs(g.items) do
@@ -27,9 +27,10 @@ tests['CO01 une version partielle possède son modèle physique et son gain prop
   assert(item and a.keptCount(e)>1)
   a.handleIntents({effect={version=e.version,key=item.key,keep=false}})
   juger(a,e,'valider')
-  assert(e.status=='validée',a.ui.message)
+  wait(h,function() return e.status=='validée' or e.selectionError end,true)
+  assert(e.status=='validée' and e.partial,a.ui.message)
   local kept = {}
-  for k,v in pairs(e.deltas) do if k~=item.key then kept[k]=v end end
+  for k,v in pairs(full) do if k~=item.key then kept[k]=v end end
   local attendu=a.physicalSetup(e.disc,kept,e.compound and e.compound.slot)
   local connu=a.knownSetups[e.signature]
   local complet=a.knownSetups[essai]
@@ -39,7 +40,7 @@ tests['CO01 une version partielle possède son modèle physique et son gain prop
   local msg=fmt('refus=%s, contribution=%s s, même table=%s, physique connue/attendue=%s, gain original=%s s, en mémoire=%s s',
     item.key,tostring(item.contribution),tostring(shared),ecart,tostring(initial),tostring(memo.gain))
   wait(h,function() return a.loadCheck==nil and not r.needsDiscovery and a.discoveryState=='done' end,true)
-  local ecartInitial=complet and diff(complet.setup,a.physicalSetup(e.disc,e.deltas,e.compound and e.compound.slot)) or ''
+  local ecartInitial=complet and diff(complet.setup,a.physicalSetup(e.disc,full,e.compound and e.compound.slot)) or ''
   return not shared and ecart=='' and ecartInitial=='',msg .. ', essai initial après redécouverte='..ecartInitial
 end
 tests['CO02 reprendre un fichier modifié ne transfère pas ses anciens chronos'] = function()
@@ -52,7 +53,10 @@ tests['CO02 reprendre un fichier modifié ne transfère pas ses anciens chronos'
   a.refreshMemory()
   assert(a.memory['essai|sec'].modified)
   a.handleIntents({start={kind='quali',mode='reference',adopt=true}})
+  assert(a.memory['essai|sec'].locked and Store.get(a.store,cle).best==91.23,'verrou contourné')
+  a.handleIntents({start={kind='quali',mode='reference',adopt=true},memoryLock={key='essai|sec',locked=false}})
   m=a.memory['essai|sec']
+  assert(m.signature and not m.locked)
   assert(m.signature~=initial)
   local e=assert(Store.get(a.store,cle))
   return e.best==nil and e.gain==nil and e.time==nil, fmt('nouveaux réglages sans tour, meilleur=%s, gain=%s, simulation=%s, figé=%s',

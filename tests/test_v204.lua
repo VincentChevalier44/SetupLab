@@ -205,13 +205,16 @@ tests['IS32 copie de CSP lue : contre-épreuve de la reconstruction au J0 (ident
   local entry = app.discovery.caps.byId.setup_rebuild
   T.eq(entry.status, 'available', entry.detail)
   T.contains(entry.detail, rb.total .. '/' .. rb.total .. ' sections identiques à la copie de CSP')
-  -- une copie aux noms GEAR_n : écart dit (sections absentes de la copie, sections seulement dans la copie)
+  -- GEAR_n et INTERNAL_GEAR_n sont les mêmes réglages. Seules les aides supplémentaires restent au diagnostic.
   _, app = localeHost()
   entry = app.discovery.caps.byId.setup_rebuild
   T.eq(entry.status, 'pending')
-  T.contains(entry.detail, 'absentes de la copie : ')
-  T.contains(entry.detail, 'INTERNAL_GEAR_2')
+  local rebuilt = app.discovery.setup.rebuild
+  T.eq(rebuilt.matched, rebuilt.total, 'alias reconnus')
+  T.eq(#rebuilt.missing, 0)
   T.contains(entry.detail, 'seulement dans la copie : ')
+  T.contains(entry.detail, 'ABS')
+  T.no(entry.detail:find('INTERNAL_GEAR_2', 1, true))
   Datasource.resetLocaleNames()
   T.eq(app.perf.errors, 0)
 end

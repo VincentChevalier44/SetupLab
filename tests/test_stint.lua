@@ -439,4 +439,68 @@ tests['GB01 boîte : vitesse maxi dans le dernier rapport (course et tour rapide
     'boîte non réglable : pas de contrainte')
 end
 
+-- 27/12/2026, vu en jeu sur une monoplace dont toutes les vitesses partagent la même liste de rapports : le calcul proposait
+-- une 2e et une 3e plus courtes que la 1re. Chaque vitesse doit rester plus longue que la précédente.
+local function sharedRatios(track, start)
+  local key = 'lamborghini_huracan_gt3_evo2@' .. track
+  local kept = cache[key]
+  cache[key] = nil
+  local w = world('lamborghini_huracan_gt3_evo2', track)
+  cache[key] = kept
+  local list, gears = {}, 0 -- liste commune relevée dans le jeu, de 2,64 à 0,88
+  for i, ratio in ipairs({ 2.64, 2.38, 1.94, 1.75, 1.56, 1.50, 1.38, 1.29, 1.21, 1.17, 1.10, 1.04, 1.00, 0.96, 0.92, 0.88 }) do
+    list[i] = { label = tostring(ratio), ratio = ratio }
+  end
+  for _, var in ipairs(w.space.vars) do
+    if var.kind == 'gear' then
+      gears = gears + 1
+      local m = var.members[1]
+      m.rto, m.min, m.max, m.current = list, 0, 15, start[var.gear]
+      Space.bounds(var)
+    end
+  end
+  T.eq(gears, 6, 'six vitesses réglables')
+  return w
+end
+
+local function gearSteps(w, p, deltas)
+  Space.apply(w.space, p.setup, deltas)
+  p.setup.compound = p.currentSlot
+  local eff = assert(CarModel.configure(w.base, p.setup, p.conditions, SYNC.tick, nil))
+  local least, shown = math.huge, {}
+  for g = 1, eff.gearCount do
+    shown[g] = string.format('%.0f', eff.gearVmax[g] * 3.6)
+    if g > 1 then least = math.min(least, eff.gearVmax[g] / eff.gearVmax[g - 1] - 1) end
+  end
+  return least, table.concat(shown, ' ')
+end
+
+tests['GB02 boîte : chaque vitesse plus longue que la précédente, liste de rapports commune (tour rapide et course)'] = function()
+  -- crans de la voiture vue en jeu, puis première vitesse courte et boîte serrée : sans la règle, 2e égale à la 1re dans le
+  -- premier cas, 4e plus longue que la 5e dans le second
+  for _, start in ipairs({ { 1, 2, 4, 7, 10, 14 }, { 1, 5, 8, 10, 12, 14 } }) do
+    local w = sharedRatios('ks_red_bull_ring-layout_gp', start)
+    local q = Optimizer.prepareQuali({ base = w.base, space = w.space, track = w.track, trackCoarse = w.coarse,
+      settings = Config.defaults(), budget = 1200, conditions = { airTemp = 24, roadGrip = 0.98, surfaceGrip = w.track.surfaceGrip } })
+    local r = assert(Optimizer.runQuali(q, SYNC, Optimizer.newState({ budget = 1200 })))
+    local least, shown = gearSteps(w, q, r.deltas)
+    PY.note('GB02', string.format('tour rapide : %s km/h, plus petit écart %.1f %%, demandé %.1f %%, gain %.3f s', shown,
+      least * 100, q.gearRef.step * 100, r.timeCurrent - r.timeProposed))
+    T.ok(least >= K.gearStepMin, 'tour rapide, vitesses dans l\'ordre : ' .. shown)
+    T.ok(r.timeProposed < r.timeCurrent, 'toujours un gain')
+    local p = prepareRace(w, 400, { fuelPerLapCsp = 3, kmPerLapF = 5.8, kmPerLapR = 5.8 }, { raceLaps = 10 })
+    local c = assert(Optimizer.runRace(p, SYNC, Optimizer.newState({ budget = 400 })))
+    least, shown = gearSteps(w, p, c.deltas)
+    PY.note('GB02', string.format('course : %s km/h, plus petit écart %.1f %%', shown, least * 100))
+    T.ok(least >= K.gearStepMin, 'course, vitesses dans l\'ordre : ' .. shown)
+  end
+  -- règle seule : ordre respecté, deux vitesses égales, deux vitesses inversées
+  local ref = Optimizer.gearRef({ vars = { { kind = 'gear' } } }, { gearCount = 4, gearVmax = { 40, 50, 60, 72 } }, 0.01)
+  T.near(ref.step, 0.1, 1e-9, 'moitié du plus petit écart de la boîte montée')
+  local function pen(...) return Optimizer.gearWindow({ gearCount = 4, gearVmax = { ... } }, ref, 71) end
+  T.near(pen(40, 50, 60, 72), 0, 1e-9)
+  T.near(pen(50, 50, 60, 72), K.gearWindowSec * 10, 1e-6, 'deux vitesses égales')
+  T.ok(pen(55, 50, 60, 72) > pen(50, 50, 60, 72), 'inversées : pire')
+end
+
 return tests

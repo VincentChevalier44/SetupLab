@@ -421,11 +421,53 @@ end
 
 -- Construit le modèle du circuit. raw : sortie de Datasource.sampleTrack (et probeBank) ; files :
 -- sortie de Datasource.readTrackFiles (facultatif) ; ds : pas souhaité (m).
-function M.build(raw, files, ds, tick)
+-- La redécouverte manuelle relit toujours les points, le dévers, les fichiers et les longueurs.
+-- Seules les séries géométriques identiques sont partagées. Les annotations dépendent de la voiture.
+local function sameGeometry(a, b, tick)
+  if not (b and b.ok) or a.source ~= 'ligne IA' or a.source ~= b.source or a.n ~= b.n then return false end
+  if a.open ~= b.open or a.lengthSim ~= b.lengthSim or a.failures ~= b.failures then return false end
+  for _, key in ipairs({ 'x', 'y', 'z', 'p', 'left', 'right', 'bankN' }) do
+    local x, y = a[key], b[key]
+    if x ~= y then
+      if x == nil or y == nil then return false end
+      for i = 1, a.n do
+        if i % 256 == 0 then tick() end
+        if x[i] ~= y[i] then return false end
+      end
+    end
+  end
+  return true
+end
+
+local function previousModel(previous, raw, files, ds, tick)
+  local model = previous and previous.trackModel
+  local original = previous and previous.trackFiles
+  if not (model and original and files and files.fullId and files.fullId == original.fullId)
+    or model.dsRequested ~= ds or original.declared ~= files.declared or not sameGeometry(raw, previous.track, tick) then
+    return nil
+  end
+  local t = {}
+  for k, v in pairs(model) do t[k] = v end
+  t.segments = {}
+  for i, segment in ipairs(model.segments) do
+    if i % 16 == 0 then tick() end
+    local copy = {}
+    for k, v in pairs(segment) do copy[k] = v end
+    copy.vApex, copy.apexSim, copy.class = nil, nil, nil
+    t.segments[i] = copy
+  end
+  t.surfaceGrip, t.surfaceSource = M.surfaceGrip(files.ini and files.ini['surfaces.ini'])
+  t.drsZones = M.drsZones(files.ini and files.ini['drs_zones.ini'], t)
+  return t
+end
+
+function M.build(raw, files, ds, tick, previous)
   tick = tick or function() end
   if raw == nil or not raw.ok or raw.n < K.trackMinSamples then
     return nil, 'géométrie indisponible : ' .. tostring(raw and raw.reason)
   end
+  local cached = previousModel(previous, raw, files, ds, tick)
+  if cached then return cached end
   local warnings = {}
   local confidence = 1
   local S, chord = cumulative(raw, tick)

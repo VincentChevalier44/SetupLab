@@ -11,7 +11,7 @@ tests['ET02 rangement au premier instant du replay'] = function()
   local texte = a.currentSetupText()
   local w = Exporter.writeNew(h,'SetupLab_Qualif_v1_essai',texte)
   a.written[w.name] = U.hashString(texte)
-  a.queueFileOp({op='corbeille',name=w.name,hash=a.written[w.name],why='essai abandonné'})
+  a.queueFileOp({op='corbeille',name=w.name,hash=a.written[w.name],expected=texte,why='essai abandonné'})
   a.nextContextAt = a.now + K.contextPeriod
   h.sim.isReplayActive = true
   for i=1,3 do frame(h) end
@@ -30,7 +30,7 @@ tests['ET03 le preset reste inchangé si la vérification se termine en replay']
 end
 tests['ET04 consommation réinitialisée avec le circuit'] = function()
   local h,a = ready()
-  a.fuelSample({valid=true,bucket='sec',fuelStart=44,fuelEnd=40})
+  a.fuelSample({valid=true,bucket='sec',fuelStart=44,fuelEnd=40,time=93.4})
   assert(a.fuelSampleMean('sec') == 4)
   local k = a.contextKey
   h.ac.getTrackID = function() return 'piste_B' end

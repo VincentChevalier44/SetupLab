@@ -700,8 +700,10 @@ tests['IM01 calcul impossible pour de bon : la carte d\'étape le dit (raison, u
   T.eq(app.qualiImpossible(), nil, 'voiture lisible : possible')
   local m = Ui.stepModel(app, 'Tour rapide')
   T.eq(m.step, 1, 'étape Départ')
-  local saved = app.discovery.optimizable
+  local saved, fuel = app.discovery.optimizable, app.discovery.space.byKey.fuel
   app.discovery.optimizable = {}
+  T.eq(app.qualiImpossible(), nil, 'le carburant seul peut justifier une proposition')
+  app.discovery.space.byKey.fuel = nil
   m = Ui.stepModel(app, 'Tour rapide')
   T.eq(m.title, 'Calcul impossible avec cette voiture')
   T.contains(m.text, 'aucun réglage optimisable')
@@ -709,7 +711,7 @@ tests['IM01 calcul impossible pour de bon : la carte d\'étape le dit (raison, u
   T.ok(m.actions[1].intent.rediscover, 'relancer la découverte')
   T.eq(m.step, nil, 'pas d\'étape à suivre')
   -- circuit pas encore appris (un tour le donne) : pas « impossible »
-  app.discovery.optimizable = saved
+  app.discovery.optimizable, app.discovery.space.byKey.fuel = saved, fuel
   local track = app.discovery.trackModel
   app.discovery.trackModel = nil
   T.eq(app.qualiImpossible(), nil, 'circuit à apprendre d\'un tour : pas impossible')

@@ -17,6 +17,7 @@
 
 local Util = require('src/util')
 local Config = require('src/config')
+local Identity = require('src/setup_identity')
 local K = Config.K
 
 local M = {}
@@ -225,7 +226,7 @@ M.physicalOf = physicalOf
 function M.build(args)
   -- fixed : réglages verrouillés ou masqués (D20), jamais modifiés, mais simulés à leur valeur montée (pas à la valeur
   -- d'usine des fichiers de la voiture), par clé de variable
-  local space = { vars = {}, skipped = {}, members = {}, byKey = {}, fixed = {}, fixedByKey = {} }
+  local space = { vars = {}, skipped = {}, members = {}, byKey = {}, fixed = {}, fixedByKey = {}, locked = {} }
   local setupIni = args.setupIni
   for count, sp in ipairs(args.spinners or {}) do
     if args.tick and count % 16 == 0 then args.tick() end
@@ -235,11 +236,14 @@ function M.build(args)
       space.skipped[#space.skipped + 1] = { name = sp.name, label = sp.label, reason = reason }
     end
     local lockReason = nil
-    if sp.readOnly == true or sp.visible == false then
+    if args.blocked and args.blocked[sp.name] then
+      lockReason = 'écart entre le cran et le fichier (A12)'
+    elseif sp.readOnly == true or sp.visible == false then
       lockReason = 'verrouillé ou masqué (D20)'
     elseif section and args.hiddenTabs and args.hiddenTabs[Util.iniGet(setupIni, sp.name, 'TAB') or ''] then
       lockReason = 'onglet masqué (D20)'
     end
+    if lockReason then space.locked[sp.name] = lockReason end
     do
       local step = sp.step and sp.step > 0 and sp.step or 1
       local member = {
@@ -294,7 +298,11 @@ function M.build(args)
       end
     end
   end
-  for _, var in ipairs(space.vars) do M.bounds(var) end
+  for _, var in ipairs(space.vars) do
+    local fixed = space.fixedByKey[var.key]
+    if fixed then var.fixedMembers = fixed.members end
+    M.bounds(var)
+  end
   return space
 end
 
@@ -316,6 +324,7 @@ end
 -- Rend optimisables (classe cls) les variables d'un genre exclu jusque-là, une fois la condition qui les
 -- bloquait levée (repère vérifié, mesure faite) ; note : raison affichée en complément.
 function M.release(space, kind, cls, note)
+  space.summary = nil
   for _, var in ipairs(space.vars) do
     if var.kind == kind and var.class == M.EXCLUDED then
       var.class, var.reason, var.note = cls, nil, note
@@ -359,6 +368,24 @@ function M.statusRows(space)
       wetShort = 'non touché', wet = 'non touché sous la pluie non plus : ' .. tostring(s.reason) }
   end
   return rows
+end
+
+-- Les deux interfaces consultent les mêmes statuts. Reconstruire uniquement après
+-- vérification ou modification de l'espace de réglages (nouvelle mesure de rugosité).
+function M.summary(space)
+  if space.summary then return space.summary end
+  local s = { rows = M.statusRows(space), optimized = 0, later = 0, kept = 0 }
+  for _, row in ipairs(s.rows) do
+    if row.status == 'optimisé' then
+      s.optimized = s.optimized + 1
+    elseif row.detail and (row.detail:find('rugosité', 1, true) or row.detail:find('repère de hauteur', 1, true)) then
+      s.later = s.later + 1
+    else
+      s.kept = s.kept + 1
+    end
+  end
+  space.summary = s
+  return s
 end
 
 -- Statut d'un réglage sur piste mouillée (D16 amendé le 21/10/2026, décision de Vincent : « vérifie que tous
@@ -440,7 +467,7 @@ function M.renderOptional(text, values)
   local present = {}
   local current = nil
   for line in (text:gsub('\r\n', '\n') .. '\n'):gmatch('([^\n]*)\n') do
-    local name = line:match('^%s*%[([^%]]+)%]%s*$')
+    local name = Identity.header(line)
     if name then
       current = name
     elseif current and line:match('^%s*VALUE%s*=') then
@@ -452,7 +479,7 @@ function M.renderOptional(text, values)
   for name in pairs(values) do names[#names + 1] = name end
   table.sort(names)
   for _, name in ipairs(names) do
-    if present[name] then
+    if present[Identity.key(name)] then
       subset[name] = values[name]
       applied[#applied + 1] = name
     end
@@ -481,6 +508,13 @@ function M.physical(var, d)
     local value = physicalOf(m, m.current + d * m.step)
     if value == nil then return nil end
     sum, count = sum + value, count + 1
+  end
+  if var.fixedMembers then
+    for _, m in ipairs(var.fixedMembers) do
+      local value = physicalOf(m, m.current)
+      if value == nil then return nil end
+      sum, count = sum + value, count + 1
+    end
   end
   return count > 0 and sum / count or nil
 end
@@ -539,11 +573,13 @@ end
 -- state : Datasource.readCarState ; base : CarModel (limiteur). Statut : vérifié, écart (variable
 -- exclue) ou déduit (rien de mesurable). Renvoie la liste des lignes du tableau du rapport J0.
 local WHEELS = { F = { 1, 2 }, R = { 3, 4 } }
-function M.verify(space, state, base)
+function M.verify(space, state, base, tick)
+  space.summary = nil
   local rows = {}
   if state == nil or not state.ok then return rows end
   local values = state.values
-  for _, var in ipairs(space.vars) do
+  for i, var in ipairs(space.vars) do
+    if tick and i % 8 == 0 then tick() end
     local predicted = M.physical(var, 0)
     local measured, tol = nil, nil
     if var.kind == 'pressure' then
@@ -597,7 +633,7 @@ function M.values(space, deltas, allowed)
   for _, var in ipairs(space.vars) do
     local d = deltas[var.key] or 0
     if d ~= 0 then
-      if var.class ~= M.LARGE and var.class ~= M.REDUCED and not (allowed and allowed[var.key]) then
+      if var.status == 'écart' or (var.class ~= M.LARGE and var.class ~= M.REDUCED and not (allowed and allowed[var.key])) then
         errors[#errors + 1] = var.key .. ' : réglage non optimisable'
       end
       for _, m in ipairs(var.members) do
@@ -613,17 +649,6 @@ function M.values(space, deltas, allowed)
   return out, errors
 end
 
--- Nom de section du fichier de setup : CSP écrit parfois INTERNAL_GEAR_n / FINAL_RATIO au lieu des
--- noms de setup.ini (constaté au J0).
-local ALIASES = { FINAL_GEAR_RATIO = { 'FINAL_RATIO' } }
-local function candidates(name)
-  local list = { name }
-  -- GEAR_n de setup.ini = INTERNAL_GEAR_(n+1) du fichier (première vitesse : INTERNAL_GEAR_2 ; audit du 14/11/2026)
-  local gear = tonumber(name:match('^GEAR_(%d+)$'))
-  if gear then list[2] = 'INTERNAL_GEAR_' .. (gear + 1) end
-  for _, alias in ipairs(ALIASES[name] or {}) do list[#list + 1] = alias end
-  return list
-end
 
 -- Remplace les VALUE des sections modifiées dans le texte du setup courant (relu au moment du clic,
 -- D8 : le setup courant n'est pas modifié, seul ce texte l'est). Tout le reste est conservé tel quel.
@@ -635,10 +660,11 @@ function M.render(currentText, values)
   local sectionAt = {}
   local current = nil
   for i, line in ipairs(lines) do
-    local name = line:match('^%s*%[([^%]]+)%]%s*$')
+    local name = Identity.header(line)
     if name then
       current = name
     elseif current and line:match('^%s*VALUE%s*=') then
+      if sectionAt[current] then return nil, { 'section en double (' .. current .. ')' } end
       sectionAt[current] = i
     end
   end
@@ -647,19 +673,44 @@ function M.render(currentText, values)
   for name in pairs(values) do names[#names + 1] = name end
   table.sort(names)
   for _, name in ipairs(names) do
-    local done = false
-    for _, section in ipairs(candidates(name)) do
-      local i = sectionAt[section]
-      if i and not done then
-        lines[i] = 'VALUE=' .. string.format('%d', values[name])
-        done = true
-      end
+    local i = sectionAt[Identity.key(name)]
+    if not i then
+      errors[#errors + 1] = name .. ' : section absente du setup courant'
+    elseif not Util.isFinite(values[name]) or values[name] ~= floor(values[name]) then
+      errors[#errors + 1] = 'valeur invalide (' .. name .. ')'
+    else
+      local comment = lines[i]:match('(%s*;.*)$') or ''
+      lines[i] = 'VALUE=' .. string.format('%d', values[name]) .. comment
     end
-    if not done then errors[#errors + 1] = name .. ' : section absente du setup courant' end
   end
   if #errors > 0 then return nil, errors end
   if lines[#lines] == '' then lines[#lines] = nil end
   return table.concat(lines, '\n') .. '\n', nil
+end
+
+-- Le contenu rendu et le jeu de crans simulés doivent se correspondre. On ne corrige jamais arbitrairement
+-- un écart observé entre les deux représentations (A12).
+function M.verifyFile(d, text, overrides, tyres)
+  local problem, values = Identity.check(text, d)
+  if problem then return nil, problem end
+  for key in pairs(overrides) do
+    if d.space and d.space.locked and d.space.locked[Identity.key(key)] then
+      return nil, 'réglage verrouillé (' .. key .. ')'
+    end
+  end
+  for _, sp in ipairs(d.setup.spinners) do
+    local key = Identity.key(sp.name)
+    local expected = overrides[key] or sp.value
+    if key == 'TYRES' then expected = tyres or expected end
+    if values[key] ~= nil and values[key] ~= expected then
+      return nil, 'écart entre le cran et le fichier (' .. key .. ')'
+    end
+  end
+  if values.TYRES and tyres and values.TYRES ~= tyres then return nil, 'écart entre le cran et le fichier (TYRES)' end
+  for key, value in pairs(overrides) do
+    if values[key] ~= value then return nil, 'écart entre le cran et le fichier (' .. key .. ')' end
+  end
+  return values
 end
 
 -- ---------------------------------------------------------------------------
@@ -673,21 +724,7 @@ end
 -- Nom de section du fichier pour un cran de CSP, ou nil. locale : table libellé -> clé des fichiers de langue d'AC
 -- (system/locales/setup, clés INTERNAL_*), ou fonction qui la rend (lue seulement si un nom n'est pas un identifiant :
 -- CSP 0.3.1 donne « 1er rapport » au lieu de INTERNAL_GEAR_2).
-function M.fileSectionOf(name, locale)
-  if type(name) ~= 'string' or name == '' then return nil end
-  if name == 'COMPOUND' then return 'TYRES' end
-  local gear = tonumber(name:match('^GEAR_(%d+)$'))
-  if gear then return 'INTERNAL_GEAR_' .. (gear + 1) end
-  -- rapport final : FINAL_RATIO dans les fichiers écrits par AC (jamais INTERNAL_FINAL_RATIO)
-  if name == 'FINAL_GEAR_RATIO' or name == 'INTERNAL_FINAL_RATIO' then return 'FINAL_RATIO' end
-  if name:match('^[%u%d_]+$') then return name end
-  -- libellé d'un fichier de langue (« 1er rapport », mais aussi « Finale », d'un seul mot) avant tout autre nom
-  if type(locale) == 'function' then locale = locale() end
-  local key = type(locale) == 'table' and locale[name] or nil
-  if type(key) == 'string' and key:match('^[%u%d_]+$') then return M.fileSectionOf(key) end
-  if name:match('^[%w_]+$') then return name end
-  return nil
-end
+M.fileSectionOf = Identity.section
 
 -- Valeurs du fichier d'après les crans : { [section] = cran entier }, composé monté compris (cran COMPOUND, sinon
 -- compoundIndex), ou nil et la raison. Tous les crans comptent, verrouillés et cachés compris : le fichier est complet.
@@ -724,20 +761,13 @@ function M.withSections(base, values, carId)
     local present = {}
     local current = nil
     for line in (base:gsub('\r\n', '\n') .. '\n'):gmatch('([^\n]*)\n') do
-      local name = line:match('^%s*%[([^%]]+)%]%s*$')
+      local name = Identity.header(line)
       if name then current = name elseif current and line:match('^%s*VALUE%s*=') then present[current] = true end
     end
-    -- section de la copie sous l'autre nom de la boîte (GEAR_n / FINAL_GEAR_RATIO) : mise à jour là, jamais en double
-    local target = {}
-    for _, name in ipairs(names) do
-      local gear = tonumber(name:match('^INTERNAL_GEAR_(%d+)$'))
-      local alt = (gear and gear >= 2 and ('GEAR_' .. (gear - 1))) or (name == 'FINAL_RATIO' and 'FINAL_GEAR_RATIO') or nil
-      if not present[name] and alt and present[alt] then target[alt] = values[name] else target[name] = values[name] end
-    end
-    local text = M.renderOptional(base, target)
+    local text = M.renderOptional(base, values)
     local extra = {}
     for _, name in ipairs(names) do
-      if target[name] ~= nil and not present[name] then
+      if not present[Identity.key(name)] then
         extra[#extra + 1] = '[' .. name .. ']\nVALUE=' .. string.format('%d', values[name]) .. '\n'
       end
     end
@@ -769,10 +799,11 @@ function M.rebuildCheck(spinners, file, locale, compoundIndex)
   local names = {}
   for name in pairs(values) do names[#names + 1] = name end
   table.sort(names)
+  local named = {}
   for _, name in ipairs(names) do
     r.total = r.total + 1
-    local raw = type(file) == 'table' and type(file.sections) == 'table' and file.sections[name] and file.sections[name].VALUE
-    local v = tonumber(raw)
+    local v, actual = Identity.fileValue(file, name)
+    named[actual or name] = true
     if v == nil then
       r.missing[#r.missing + 1] = name
     elseif v == values[name] then
@@ -783,7 +814,7 @@ function M.rebuildCheck(spinners, file, locale, compoundIndex)
   end
   for _, section in ipairs(type(file) == 'table' and file.order or {}) do
     local sec = file.sections[section]
-    if values[section] == nil and type(sec) == 'table' and sec.VALUE ~= nil then r.fileOnly[#r.fileOnly + 1] = section end
+    if not named[section] and type(sec) == 'table' and sec.VALUE ~= nil then r.fileOnly[#r.fileOnly + 1] = section end
   end
   return r
 end

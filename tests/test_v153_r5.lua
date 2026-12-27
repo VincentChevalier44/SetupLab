@@ -104,6 +104,8 @@ tests['LR11 aide refusée : détail pluie du calcul suivant'] = function()
     end
   end
   app.handleIntents({ refineJudge = { version = e.version, verdict = 'valider' } })
+  T.ok(waitFor(h, function() return e.status == 'validée' or e.selectionError end, 1500), tostring(app.ui.message))
+  T.no(e.selectionError, tostring(e.selectionError))
   T.ok(settled(h, app))
   app.handleIntents({ refineChoice = { version = e.version } })
   r.forceNext, r.due, r.nextAt = true, true, nil

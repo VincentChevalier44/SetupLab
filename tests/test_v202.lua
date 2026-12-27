@@ -63,9 +63,11 @@ local function slot(h, app, group, fields)
   local d = app.discovery
   local text = h.ac.stringifyCurrentSetup(true, false)
   local m = { group = group, bucket = 'sec', file = 'SetupLab_' .. (group == 'course' and 'Course' or 'Qualif') .. '_v3.ini',
-    hash = 7, version = 3, gain = 0.5, time = 80.0, family = d.family, signature = d.signature, text = text,
+    hash = require('src/util').hashString(text), version = 3, gain = 0.5, time = 80.0, family = d.family, signature = d.signature, text = text,
     locked = false }
   for k, v in pairs(fields or {}) do m[k] = v end
+  m.path = assert(require('src/exporter').targetFolder(h)) .. '/' .. m.file
+  h.written[m.path], app.written[m.file] = m.text, m.hash
   app.memory[group .. '|sec'] = m
   R.keepFamily(app.recorder.laps, { family = d.family, bucket = 'sec', valid = true, acValid = true, time = 90.0 })
   return m
@@ -181,6 +183,8 @@ tests['RT04 course : moyenne d\'au moins 3 tours de course, carburant de la réf
   local fuel = m.text:match('%[FUEL%]\nVALUE=([^\n]*)')
   if fuel then T.ok(h.written[e.path]:find('[FUEL]\nVALUE=' .. fuel, 1, true), 'carburant de la référence') end
   T.eq(app.saved.race and app.saved.race.name, e.file)
+  T.no(app.loaded.race and app.loaded.race.name == e.file, 'la voiture contient un autre volume de carburant')
+  T.no(app.raceStarted(), 'une référence à charger ne vaut pas départ de course')
   T.eq(app.perf.errors, 0)
 end
 
@@ -290,6 +294,51 @@ tests['RT09 pont : dernier tour jugé de la séance précédente ignoré, texte 
   C.newSession(d)
   d.sessionText, d.session = 'A', { lastLapId = 3, lastLapClean = false }
   T.eq(C.lapVerdict(d, 3), nil, 'ancien texte relu après reconnexion')
+end
+
+tests['RT10 P1-03 aucune promotion si la référence ou les conditions ont changé avant l’arrêt'] = function()
+  for _, mode in ipairs({ 'disque', 'mémoire', 'comparaison', 'météo', 'affinage', 'illégal', 'illisible' }) do
+    local h, app = ready()
+    local m = slot(h, app, 'essai', { best = 88 })
+    retouch(h)
+    drive(app, lapOf(liveFamily(app), 87.5))
+    T.ok(app.retouchPending, mode)
+    if mode == 'disque' then h.written[m.path] = m.text .. '; retouche'
+    elseif mode == 'mémoire' then
+      m.file, m.path = 'SetupLab_Qualif_v5.ini', m.path:gsub('_v3%.ini$', '_v5.ini')
+      h.written[m.path], app.written[m.file] = m.text, m.hash
+    elseif mode == 'comparaison' then m.best = 85
+    elseif mode == 'météo' then app.wet.state = 'pluie'
+    elseif mode == 'affinage' then app.refines.quali = { active = true }
+    elseif mode == 'illégal' then h.ac.getCarSetupState = function() return 'illegal' end
+    elseif mode == 'illisible' then h.ac.getSetupSpinners = function() return {} end end
+    app.retouchTick()
+    T.eq(h.writeCalls, 0, mode)
+    T.eq(app.memory['essai|sec'], m, mode)
+    T.no(app.loaded.quali)
+    T.eq(app.perf.errors, 0)
+  end
+end
+
+tests['RT11 P1-04 retour du freinage de référence sans fausse déclaration de chargement'] = function()
+  local h, app = ready()
+  local m = slot(h, app, 'essai', { best = 88 })
+  retouch(h)
+  drive(app, lapOf(liveFamily(app), 87.5))
+  local altered
+  for _, sp in ipairs(h.spinners) do
+    if sp.name == 'FRONT_BIAS' then
+      sp.value = sp.value + (sp.value == sp.max and -1 or 1) * (sp.step or 1)
+      altered = true
+    end
+  end
+  T.ok(altered)
+  app.retouchTick()
+  local e = app.memory['essai|sec']
+  T.ok(e.retouched)
+  T.eq(app.setupValues(e.text).FRONT_BIAS, app.setupValues(m.text).FRONT_BIAS)
+  T.eq(app.saved.quali.name, e.file)
+  T.no(app.loaded.quali and app.loaded.quali.name == e.file)
 end
 
 return tests

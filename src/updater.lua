@@ -4,10 +4,11 @@
 -- (dossier SetupLab/ seulement, aucun chemin remontant, version du manifeste), extraction dans un dossier de travail hors
 -- de l'app, copie de sauvegarde des fichiers actuels, puis remplacement des fichiers qui changent dans la même image
 -- (SetupLab.lua en dernier) : CSP recharge l'app une seule fois, sur des fichiers complets. Un échec avant le
--- remplacement ne touche à rien ; pendant, les fichiers d'avant sont remis. Les fichiers de l'ancienne version absents de
--- la nouvelle (liste files.txt de chaque archive) partent à la Corbeille. Aucune donnée n'est envoyée : une lecture, un
--- téléchargement (GitHub voit l'adresse IP, comme pour toute page web).
+-- remplacement ne touche à rien. Pendant la copie, les fichiers d'avant sont remis et relus en cas d'échec.
+-- Un ancien fichier ne part à la Corbeille qu'avec preuve de son contenu distribué. Les lectures réseau se limitent
+-- au contrôle de version et au téléchargement demandé (GitHub voit l'adresse IP).
 -- Hôte injecté (D5) : host.web, host.io, host.ac.
+local Util = require('src/util')
 local M = {}
 
 -- Dépôt renommé SetupLab le 05/11/2026 (demande de Vincent : « il faut pas de redirection, il faut tout mettre en mode
@@ -104,6 +105,17 @@ function M.parseInfo(text)
     page = M.PAGE_PREFIX .. 'v' .. version }
 end
 
+local function validPath(rel)
+  if not rel:match('^[%w_%.%-%/]+$') or rel:find('..', 1, true) or rel:find('//', 1, true) or rel:sub(1, 1) == '/' then return false end
+  for part in rel:lower():gmatch('[^/]+') do
+    local base = part:match('^[^%.]+')
+    if not base or part:sub(-1) == '.' or base == 'con' or base == 'prn' or base == 'aux' or base == 'nul'
+        or base:match('^com%d$') or base:match('^lpt%d$') then return false end
+  end
+  local top = rel:lower():match('^([^/]+)/')
+  return not top or top == 'fonts' or top == 'src' or top == 'docs'
+end
+
 -- Entrées du zip : toutes dans SetupLab/, aucun chemin absolu ni remontant ; SetupLab.lua, manifest.ini et files.txt
 -- présents ; version du manifeste égale à celle annoncée. Audit MA04 (21/12/2026) : la liste files.txt du paquet (listText)
 -- correspond à l'archive, et chaque module chargé par require est dans l'archive (readEntry : contenu d'un fichier de
@@ -112,17 +124,25 @@ end
 function M.checkZip(entries, version, manifest, listText, readEntry)
   if type(entries) ~= 'table' or #entries == 0 then return nil, 'archive illisible' end
   if #entries > M.MAX_ENTRIES then return nil, 'archive trop grande' end
-  local files, seen = {}, {}
+  local files, seen, windows = {}, {}, {}
   for _, name in ipairs(entries) do
     if type(name) ~= 'string' or name:sub(1, #M.ROOT) ~= M.ROOT then return nil, 'fichier hors du dossier SetupLab' end
     local rel = name:sub(#M.ROOT + 1)
-    if rel:find('..', 1, true) or rel:find('\\', 1, true) or rel:find(':', 1, true) or rel:sub(1, 1) == '/'
-        or rel:find('[%c]') then
+    local key = rel:lower():gsub('/$', '')
+    if rel ~= '' and not validPath(rel) or windows[key] or key == 'files.sha256' and rel ~= 'files.sha256' then
       return nil, 'chemin refusé dans l\'archive'
     end
+    windows[key] = rel:sub(-1) == '/' and 'dir' or 'file'
     if rel ~= '' and rel:sub(-1) ~= '/' then
       files[#files + 1] = rel
       seen[rel] = true
+    end
+  end
+  for key in pairs(windows) do
+    local parent = key:match('^(.*)/')
+    while parent do
+      if windows[parent] == 'file' then return nil, 'chemin refusé dans l\'archive' end
+      parent = parent:match('^(.*)/')
     end
   end
   if not (seen[MAIN] and seen['manifest.ini'] and seen['files.txt']) then return nil, 'archive incomplète' end
@@ -133,6 +153,7 @@ function M.checkZip(entries, version, manifest, listText, readEntry)
       local rel = line:match('^%s*(.-)%s*$')
       if rel ~= '' then
         if not seen[rel] then return nil, 'archive incomplète (' .. rel .. ' absent)' end
+        if listed[rel] then return nil, 'fichier en double dans la liste du paquet' end
         listed[rel] = true
       end
     end
@@ -167,8 +188,8 @@ function M.staleFiles(oldList, newFiles)
   if type(oldList) ~= 'string' then return out end
   for line in oldList:gmatch('[^\r\n]+') do
     local rel = line:match('^%s*(.-)%s*$')
-    if rel ~= '' and not keep[rel:lower()] and not rel:find('..', 1, true) and not rel:find('[\\:%c]') and rel:sub(1, 1) ~= '/'
-        and rel:lower() ~= MAIN:lower() and rel:lower() ~= 'manifest.ini' then
+    if rel ~= '' and validPath(rel) and not keep[rel:lower()] and rel:lower() ~= MAIN:lower()
+        and rel:lower() ~= 'manifest.ini' and rel:lower() ~= 'files.sha256' then
       out[#out + 1] = rel
     end
   end
@@ -208,9 +229,10 @@ function M.check(u, host, current)
   end
   u.state = 'checking'
   call(web.timeouts, 3000, 5000, 5000, 8000)
-  local ok = call(web.get, M.INFO_URL, { ['User-Agent'] = 'SetupLab/' .. tostring(current), ['Cache-Control'] = 'no-cache' },
+  local ok, sent = call(web.get, M.INFO_URL, { ['User-Agent'] = 'SetupLab/' .. tostring(current), ['Cache-Control'] = 'no-cache' },
     function(err, response)
-      if err or type(response) ~= 'table' or response.status ~= 200 then
+    if u.state ~= 'checking' then return end
+    if err or type(response) ~= 'table' or response.status ~= 200 then
         u.state, u.why = 'unreachable', tostring(err or (type(response) == 'table' and response.status) or 'sans réponse')
         return
       end
@@ -227,7 +249,10 @@ function M.check(u, host, current)
         u.state = 'current'
       end
     end)
-  if not ok then u.state, u.why = 'unreachable', 'requête refusée' end
+  if (not ok or sent == false) and u.state == 'checking' then
+    u.state, u.why = 'unreachable', 'requête refusée'
+    return false
+  end
   return true
 end
 
@@ -245,67 +270,183 @@ local function ensureDirs(io, base, rel)
     call(io.createDir, acc)
   end
   local okD, exists = call(io.dirExists, acc)
-  return not okD or exists == true
+  return okD and exists == true
 end
 
 local function fileExists(io, path)
   local ok, exists = call(io.fileExists, path)
-  if not ok then return nil end
-  return exists == true
+  if ok and type(exists) == 'boolean' then return exists end
+  return nil
 end
 
--- Remplacement, dans la même image : seuls les fichiers qui changent sont écrits (les polices, chargées par DirectWrite,
--- ne sont pas réécrites) ; copie de sauvegarde de chacun, puis copie des nouveaux, SetupLab.lua en dernier. Un échec
--- remet les fichiers d'avant (et retire ceux qui n'existaient pas) ; renvoie vrai, ou faux, la raison et vrai si
--- l'installation est restée mélangée.
-local function replaceChanged(io, staging, appFolder, changed, onFirstWrite)
+local function loaded(io, path)
+  local ok, text = call(io.load, path)
+  if ok and type(text) == 'string' then return text end
+  return nil
+end
+
+-- Le contenu de l'ancienne distribution est requis pour retirer un fichier. Une liste de noms seule ne suffit pas.
+local function indexOf(text, listed)
+  local hashes = {}
+  if type(text) ~= 'string' or #text > M.MAX_ENTRIES * 360 then return nil end
+  for line in text:gmatch('[^\r\n]+') do
+    local hash, rel = line:match('^(%x+)  (.+)$')
+    if not rel or #hash ~= 64 or not validPath(rel) then return nil end
+    local key = rel:lower()
+    if not listed[key] or key == 'files.sha256' or hashes[key] then return nil end
+    hashes[key] = hash:lower()
+  end
+  for key in pairs(listed) do
+    if key ~= 'files.sha256' and not hashes[key] then return nil end
+  end
+  return hashes
+end
+
+local function verified(ac, text, hash)
+  if type(text) ~= 'string' or not hash then return false end
+  local ok, sha = call(ac.checksumSHA256, text)
+  return ok and M.hexOf(sha) == hash
+end
+
+local function packageIntact(ac, plan)
+  local proof = plan.expected['files.sha256']
+  if not proof then return true end -- ancien format avec vérification globale du zip
+  local listed = {}
+  for _, name in ipairs(plan.files) do listed[name:lower()] = true end
+  local hashes = indexOf(proof, listed)
+  if not hashes then return false end
+  for name, content in pairs(plan.expected) do
+    if name ~= 'files.sha256' and not verified(ac, content, hashes[name:lower()]) then return false end
+  end
+  return true
+end
+
+local function hasBin(host)
+  local ok, version = call(host.ac.getPatchVersion)
+  return ok and Util.hasRecycleBin(version)
+end
+
+local function writable(paths)
+  if not paths.canWrite then return true end
+  local ok, allowed, reason = call(paths.canWrite)
+  if ok and allowed == true then return true end
+  return false, reason or 'voiture sortie du stand pendant le téléchargement : réessayez au stand, voiture arrêtée'
+end
+
+-- Relecture systématique de la destination, y compris si l'API renvoie true à tort.
+local function copy(io, source, target, expected, new)
+  local ok, copied = call(io.copyFile, source, target, new == true)
+  local after = loaded(io, target)
+  return ok and copied == true and after == expected, after, ok and copied == true
+end
+
+-- Les octets observés juste après notre copie doivent être encore présents. Un fichier
+-- créé ou modifié entre-temps doit rester sur place, même si cela empêche un retour complet.
+local function restore(host, paths, backup, touched, saved)
+  local io, all = host.io, true
+  for i = #touched, 1, -1 do
+    local entry = touched[i]
+    local rel, target = entry.rel, paths.app .. '/' .. entry.rel
+    local current = loaded(io, target)
+    if saved[rel] then
+      if current ~= saved[rel] and writable(paths) and loaded(io, backup .. '/' .. rel) == saved[rel] then
+        if current == nil and fileExists(io, target) == false then
+          call(io.copyFile, backup .. '/' .. rel, target, true)
+        elseif current and current == entry.after and entry.copied then
+          call(io.copyFile, backup .. '/' .. rel, target, false)
+        end
+      end
+      if loaded(io, target) ~= saved[rel] then all = false end
+    else
+      if current and current == entry.after and entry.verified and hasBin(host) and writable(paths) then
+        call(io.recycle, target)
+      end
+      if fileExists(io, target) ~= false then all = false end
+    end
+  end
+  return all
+end
+
+local function replaceChanged(host, staging, paths, plan, onFirstWrite)
+  local io, appFolder = host.io, paths.app
+  local changed, expected = plan.changed, plan.expected
   table.sort(changed, function(a, b)
     if (a == MAIN) ~= (b == MAIN) then return b == MAIN end
     return a < b
   end)
   local backup = staging .. '/avant'
-  local saved = {}
+  local saved, touched = {}, {}
   for _, rel in ipairs(changed) do
     local target = appFolder .. '/' .. rel
     local exists = fileExists(io, target)
     if exists == nil then return false, 'contrôle des fichiers impossible' end
-    local okU, used = call(io.fileInUse, target)
-    if exists and okU and used then return false, 'fichier utilisé par le jeu (' .. rel .. ')' end
     if exists then
-      if not ensureDirs(io, backup, rel) then return false, 'dossier de sauvegarde impossible' end
-      local okC, copied = call(io.copyFile, target, backup .. '/' .. rel, false)
-      if not (okC and copied) then return false, 'copie de sauvegarde impossible (' .. rel .. ')' end
-      saved[rel] = true
+      local okU, used = call(io.fileInUse, target)
+      if io.fileInUse and (not okU or used ~= false) then return false, 'fichier utilisé par le jeu (' .. rel .. ')' end
+      local before = loaded(io, target)
+      local hash = plan.oldHashes[rel:lower()]
+      if not before or not plan.wasListed[rel:lower()] or (hash and not verified(host.ac, before, hash)) then
+        return false, 'fichier local à préserver (' .. rel .. ')'
+      end
+      if not writable(paths) or not ensureDirs(io, backup, rel) then return false, 'dossier de sauvegarde impossible' end
+      if not copy(io, target, backup .. '/' .. rel, before, true) then
+        return false, 'copie de sauvegarde impossible (' .. rel .. ')'
+      end
+      saved[rel] = before
     end
   end
-  local touched = {}
-  if #changed > 0 and onFirstWrite then onFirstWrite() end
+  local function cancel(rel, reason)
+    local why = (reason or 'écriture refusée dans le dossier de l\'app') .. ' (' .. rel .. ')'
+    if #touched == 0 then return false, why end
+    if restore(host, paths, backup, touched, saved) then return false, why .. ', fichiers d\'avant remis' end
+    return false, why .. ', installation mélangée', true
+  end
   for _, rel in ipairs(changed) do
-    ensureDirs(io, appFolder, rel)
-    touched[#touched + 1] = rel
-    local okC, copied = call(io.copyFile, staging .. '/' .. M.ROOT .. rel, appFolder .. '/' .. rel, false)
-    if not (okC and copied) then
-      local mixed = false
-      for _, back in ipairs(touched) do
-        local target = appFolder .. '/' .. back
-        if saved[back] then
-          local okB, restored = call(io.copyFile, backup .. '/' .. back, target, false)
-          if not (okB and restored) then
-            -- copie refusée : le fichier est peut-être resté intact (la copie a échoué avant d'écrire)
-            local okT, now = call(io.load, target)
-            local okK, before = call(io.load, backup .. '/' .. back)
-            mixed = mixed or not (okT and okK and type(now) == 'string' and now == before)
-          end
-        elseif fileExists(io, target) then
-          local okR, removed = call(io.recycle, target)
-          mixed = mixed or not (okR and removed)
-        end
-      end
-      if mixed then return false, 'écriture refusée dans le dossier de l\'app (' .. rel .. '), installation mélangée', true end
-      return false, 'écriture refusée dans le dossier de l\'app (' .. rel .. '), fichiers d\'avant remis'
+    local target = appFolder .. '/' .. rel
+    local permitted, why = writable(paths)
+    if not permitted then return cancel(rel, why) end
+    if not ensureDirs(io, appFolder, rel) then return cancel(rel) end
+    if saved[rel] and loaded(io, target) ~= saved[rel] or not saved[rel] and fileExists(io, target) ~= false then
+      return cancel(rel, 'fichier local à préserver')
     end
+    if #touched == 0 then onFirstWrite() end
+    local entry = { rel = rel }
+    touched[#touched + 1] = entry
+    entry.verified, entry.after, entry.copied = copy(io, staging .. '/' .. M.ROOT .. rel, target, expected[rel], not saved[rel])
+    if not entry.verified then return cancel(rel) end
+  end
+  -- Dernier contrôle du paquet entier, y compris les fichiers initialement identiques.
+  for _, rel in ipairs(plan.files) do
+    if loaded(io, appFolder .. '/' .. rel) ~= expected[rel] then return cancel(rel, 'relecture différente du contenu écrit') end
   end
   return true
+end
+
+local function retire(host, paths, stale, hashes)
+  local removed, failed = 0, {}
+  local bin = hasBin(host)
+  for _, rel in ipairs(stale) do
+    local path = paths.app .. '/' .. rel
+    if fileExists(host.io, path) ~= false then
+      local hash = hashes[rel:lower()]
+      if bin and verified(host.ac, loaded(host.io, path), hash) and writable(paths) then
+        call(host.io.recycle, path)
+      end
+      if fileExists(host.io, path) == false then removed = removed + 1 else failed[#failed + 1] = rel end
+    end
+  end
+  return removed, failed
+end
+
+-- Une nouvelle tentative ne doit pas écraser les sauvegardes d'une précédente mise à jour.
+local function newFolder(io, root)
+  for i = 1, 100 do
+    local dir = i == 1 and root or root .. '-' .. i
+    local ok, exists = call(io.dirExists, dir)
+    if ok and exists == false then return dir end
+    if not ok then break end
+  end
+  return nil
 end
 
 -- Version installée, lue dans le manifeste du dossier de l'app (garde contre un dossier inattendu).
@@ -325,7 +466,11 @@ function M.apply(u, host, paths, current, onDone)
   if not ((u.state == 'available' or retry) and u.info) then return false end
   local web, io, ac = host.web, host.io, host.ac
   local info = u.info
+  local attempt = {}
+  u.attempt, u.why, u.mixed = attempt, nil, nil
   local function finish(ok, why, mixed)
+    if u.attempt ~= attempt then return end
+    u.attempt = nil
     if ok then
       u.state = 'done'
     else
@@ -343,7 +488,8 @@ function M.apply(u, host, paths, current, onDone)
   end
   u.state = 'downloading'
   call(web.timeouts, 4000, 10000, 10000, 60000)
-  local ok = call(web.get, info.url, { ['User-Agent'] = 'SetupLab' }, function(err, response)
+  local ok, sent = call(web.get, info.url, { ['User-Agent'] = 'SetupLab' }, function(err, response)
+    if u.attempt ~= attempt or u.state ~= 'downloading' then return end
     if err or type(response) ~= 'table' or response.status ~= 200 or type(response.body) ~= 'string' then
       finish(false, 'téléchargement impossible (' .. tostring(err or (type(response) == 'table' and response.status)) .. ')')
       return
@@ -370,17 +516,36 @@ function M.apply(u, host, paths, current, onDone)
       finish(false, why)
       return
     end
-    local okO, oldList = call(io.load, paths.app .. '/files.txt')
-    local stale = M.staleFiles(okO and oldList or nil, files)
-    local staging = paths.temp .. '/SetupLab-update-' .. info.version:gsub('[^%w%.%-]', '_')
+    local oldList = loaded(io, paths.app .. '/files.txt')
+    if not oldList then finish(false, 'liste des fichiers du paquet illisible'); return end
+    local stale = M.staleFiles(oldList, files)
+    local plan = { files = files, changed = {}, expected = {}, wasListed = {}, oldHashes = {} }
+    for line in oldList:gmatch('[^\r\n]+') do
+      local name = line:match('^%s*(.-)%s*$'):lower()
+      if not validPath(name) or plan.wasListed[name] then finish(false, 'liste des fichiers du paquet illisible'); return end
+      plan.wasListed[name] = true
+    end
+    local previousIndex = loaded(io, paths.app .. '/files.sha256')
+    if plan.wasListed['files.sha256'] then
+      plan.oldHashes = indexOf(previousIndex, plan.wasListed)
+      if not plan.oldHashes or not verified(ac, oldList, plan.oldHashes['files.txt']) then
+        finish(false, 'liste des fichiers du paquet illisible')
+        return
+      end
+    end
+    local allowed, refused = writable(paths)
+    if not allowed then finish(false, refused); return end
+    local staging = newFolder(io, paths.temp .. '/SetupLab-update-' .. info.version:gsub('[^%w%.%-]', '_'))
+    if not staging then finish(false, 'dossier de sauvegarde impossible'); return end
     u.state = 'extracting'
-    local okX = call(io.extractFromZipAsync, body, staging, nil, function(errX)
+    local okX, started = call(io.extractFromZipAsync, body, staging, nil, function(errX)
+      if u.attempt ~= attempt or u.state ~= 'extracting' then return end
       if errX then
         finish(false, 'extraction impossible (' .. tostring(errX) .. ')')
         return
       end
       -- fichiers extraits identiques à l'archive vérifiée ; seuls ceux qui changent seront écrits
-      local changed = {}
+      local changed = plan.changed
       for _, rel in ipairs(files) do
         local okS, staged = call(io.load, staging .. '/' .. M.ROOT .. rel)
         local okE, expected = call(io.loadFromZip, body, M.ROOT .. rel)
@@ -388,31 +553,28 @@ function M.apply(u, host, paths, current, onDone)
           finish(false, 'extraction incomplète (' .. rel .. ')')
           return
         end
+        plan.expected[rel] = expected
         local okA, current0 = call(io.load, paths.app .. '/' .. rel)
         if not (okA and current0 == staged) then changed[#changed + 1] = rel end
       end
-      -- la voiture a pu quitter le stand pendant le téléchargement, ou un replay commencer (audit MA01) : rien n'est écrit,
-      -- la mise à jour reste à refaire
-      if paths.canWrite then
-        local okW, whyW = paths.canWrite()
-        if not okW then
-          finish(false, whyW or 'voiture sortie du stand pendant le téléchargement : réessayez au stand, voiture arrêtée')
-          return
-        end
+      if not packageIntact(ac, plan) then finish(false, 'liste des fichiers du paquet illisible'); return end
+      local allowedNow, reason = writable(paths)
+      if not allowedNow then finish(false, reason); return end
+      if installedVersion(io, paths.app) ~= current or loaded(io, paths.app .. '/files.txt') ~= oldList
+        or loaded(io, paths.app .. '/files.sha256') ~= previousIndex then
+        finish(false, 'dossier de l\'app inattendu')
+        return
       end
-      call(ac.pauseFilesWatching, true)
-      local okR, whyR, mixed = replaceChanged(io, staging, paths.app, changed, function() u.wrote = true end)
+      local paused, answer = call(ac.pauseFilesWatching, true)
+      if not paused or answer == false then
+        call(ac.pauseFilesWatching, false)
+        finish(false, 'rechargement automatique impossible à suspendre')
+        return
+      end
+      local okR, whyR, mixed = replaceChanged(host, staging, paths, plan, function() u.wrote = true end)
       if okR then
-        -- anciens fichiers : retirés, déjà absents ou refusés (audit MA02), comptés à part ; un refus est gardé pour le dire
-        local removed, failed = 0, {}
-        for _, rel in ipairs(stale) do
-          local path = paths.app .. '/' .. rel
-          if fileExists(io, path) then
-            local okC, done = call(io.recycle, path)
-            if okC and done == true and not fileExists(io, path) then removed = removed + 1 else failed[#failed + 1] = rel end
-          end
-        end
-        u.stale, u.staleFailed, u.changed = removed, failed, #changed
+        u.changed = #changed
+        u.stale, u.staleFailed = retire(host, paths, stale, plan.oldHashes)
       end
       call(ac.pauseFilesWatching, false)
       if not okR then
@@ -421,13 +583,20 @@ function M.apply(u, host, paths, current, onDone)
         finish(false, whyR, mixed)
         return
       end
+      -- Le paquet est installé même si CSP refuse le rechargement. Dans ce cas ne pas proposer de nouvelle copie.
+      local okRestart, restarted = false, false
+      if writable(paths) then okRestart, restarted = call(ac.restartApp) end
+      if not okRestart or restarted == false then
+        u.restartHint = 'Mise à jour installée. Redémarrez Assetto Corsa pour l’activer.'
+      end
       finish(true, nil)
-      -- nouvelle version chargée à l'image suivante (sinon, au prochain passage de la surveillance des fichiers)
-      call(ac.restartApp)
     end)
-    if not okX then finish(false, 'extraction refusée') end
+    if (not okX or started == false) and u.state == 'extracting' then finish(false, 'extraction refusée') end
   end)
-  if not ok then finish(false, 'requête refusée') end
+  if (not ok or sent == false) and u.state == 'downloading' then
+    finish(false, 'requête refusée')
+    return false
+  end
   return true
 end
 

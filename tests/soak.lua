@@ -9,11 +9,38 @@ return function(iterations)
   assert(loadfile(PY.appDir .. '/SetupLab.lua'))()
   local app = rawget(_G, 'SETUPLAB').app
   local frames, completed = 0, 0
+  -- Mesure externe au code produit, non conservée dans l'app. Pas d'allocation dans la boucle après l'initialisation.
+  -- Bornes supérieures par pas de 0,01 ms. La dernière case accueille les valeurs supérieures à 20 ms.
+  local function histogram()
+    local h = { count = 0, high = 0, over = 0 }
+    for i = 0, 2001 do h[i] = 0 end
+    return h
+  end
+  local function sample(h, v)
+    local i = math.min(2001, math.max(0, math.ceil(v * 100)))
+    h[i], h.count = h[i] + 1, h.count + 1
+    if v > h.high then h.high = v end
+    if v > 3 then h.over = h.over + 1 end
+  end
+  local function percentile(h, q)
+    local rank = math.ceil(h.count * q / 100)
+    for i = 0, 2001 do
+      rank = rank - h[i]
+      if rank <= 0 then return i < 2001 and i / 100 or h.high end
+    end
+  end
+  local costs, slices = histogram(), histogram()
+  local function countFrame()
+    local stats = app.scheduler.stats
+    if frames > 0 then sample(costs, app.perf.lastMs) end
+    if stats.slices > slices.count then sample(slices, stats.lastSliceMs) end
+    frames = frames + 1
+  end
   local function frame()
     h.sim.time = h.sim.time + 16.7
     script.SETUPLAB__UPDATE(0.0167)
     script.SETUPLAB__MAIN(0.0167)
-    frames = frames + 1
+    countFrame()
   end
   local memory = {}
   local started = PY.clock()
@@ -111,7 +138,7 @@ return function(iterations)
     h.sim.time = h.sim.time + 1000 / 30
     script.SETUPLAB__UPDATE(1 / 30)
     script.SETUPLAB__MAIN(1 / 30)
-    frames = frames + 1
+    countFrame()
     if app.recorder.finished ~= lastFinished then
       lastFinished = app.recorder.finished
       if app.calibration and app.calibration.state == 'running' then calibrations = calibrations + 1 end
@@ -150,6 +177,7 @@ return function(iterations)
   app.settings.optBudgetEvalsC, app.settings.raceLaps = 30, 10
   local raceRuns, raceCancelled, raceMemory = 16, 0, {}
   local raceStarted = PY.clock()
+  local samplesAtRest = app.recorder.n
   for i = 1, raceRuns do
     h.click = 'Calculer le setup course'
     frame()
@@ -173,9 +201,14 @@ return function(iterations)
     end
   end
   assert(app.perf.errors == 0, 'erreurs : ' .. app.perf.errors)
+  assert(app.recorder.n == samplesAtRest, 'échantillons accumulés au stand : ' .. (app.recorder.n - samplesAtRest))
   local raceGrowthKb = raceMemory[#raceMemory] - raceMemory[1]
   assert(raceGrowthKb < 64, 'croissance mémoire (course) ' .. raceGrowthKb .. ' Kio')
+  assert(slices.count == app.scheduler.stats.slices and costs.count == frames - 1, 'nombre de mesures incomplet')
   return {
+    costCount = costs.count, costP95Ms = percentile(costs, 95), costP99Ms = percentile(costs, 99),
+    costMaxMs = costs.high, costOver3Ms = costs.over, sliceCount = slices.count,
+    sliceP95Ms = percentile(slices, 95), sliceP99Ms = percentile(slices, 99),
     raceRuns = raceRuns, raceCancelled = raceCancelled, raceGrowthKb = raceGrowthKb, raceSeconds = PY.clock() - raceStarted,
     laps = app.recorder.finished, lapCalibrations = calibrations, lapGrowthKb = lapGrowthKb,
     lapSeconds = PY.clock() - lapStarted,

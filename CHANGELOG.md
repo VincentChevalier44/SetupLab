@@ -1,5 +1,49 @@
 # Changelog
 
+## 1.0.0-beta.2.0.7.1 — 2026-12-27 — beta 2.0.7.1: setups load again, safer setup files, gears in order
+
+Why this update: two players could no longer load a setup, with the message "Cannot load: settings missing for this car: COMPOUND, INTERNAL_GEAR_1…". The cause was in SetupLab, since beta 2.0.6.1. This version fixes it, and brings the corrections of a second full code review. From 1.5.4, click **Update** in the SetupLab window.
+
+Loading a setup:
+
+- **Setups load again.** CSP and the setup file do not use the same names for some settings: the tyre compound is COMPOUND for CSP and TYRES in the file, and with AC in English first gear is INTERNAL_GEAR_1 for CSP and INTERNAL_GEAR_2 in the file. SetupLab compared these names as they were and refused the load. It now matches them, in every AC language.
+- If CSP's copy of the setup contradicts these names, nothing is saved or loaded.
+- Before a load is confirmed, SetupLab checks the values in the car, driver aids, tyre compound and fuel included, and that the setup is legal.
+- The J0 report shows the name given by CSP next to SetupLab's own name.
+
+Your setup files:
+
+- A SetupLab file only goes to the Recycle Bin when a byte-identical copy is kept and has been read back. With CSP older than 0.3.0, which has no Recycle Bin for apps, nothing is removed any more.
+- Files are followed per car and per track layout. Your own files are never moved or renamed.
+- Saving pauses, and says so, when SetupLab's memory has been changed outside the app.
+
+Proposed setups:
+
+- **Gears stay in order.** When all gears share the same list of ratios, a second or third gear as short as first gear could be proposed. Each gear is now longer than the previous one, by at least half of the smallest step of the gearbox fitted at the start.
+- When you refuse some of the proposed settings, SetupLab simulates the exact combination you keep before a trial, a save or a validation. Settings the proposal cannot do without stay selected.
+- A fuel change alone now counts as a proposal.
+
+Race:
+
+- Changing the race distance or the rules discards the previous result: compute again before trying or saving it.
+- Laps, fuel and stops are counted without rounding errors, and a plan that cannot be completed is refused with its reason.
+- For the pit-stop preset, each pressure and the compound are read back; a refused or changed setting is reported as incomplete.
+
+Your laps:
+
+- Neutralised laps, laps on a changing track and laps with an ABS change are left out of the comparisons. AC's own lap time stays displayed.
+- Averages of the current session are separate from AC's times and from the track memory.
+- **The car model has changed: SetupLab measures its calibration and the track roughness again on your next laps.** Your setups, settings and track memory are kept. Only for a few mods whose folder name contains an apostrophe, a quotation mark or a semicolon, the reference may have to be chosen again.
+
+Update, display and cost:
+
+- The in-game update reads back its backup copies and the installed files, and says when the previous version could not be fully restored.
+- Settings and Help sections, dashboard counters and status texts are shared by the two layouts. Long labels wrap instead of being cut, and the qualifying tyre name no longer covers the panel title in French, Spanish and Italian.
+- The Debug window shows the time spent in SetupLab per frame (P95 and P99 over the last 600 frames).
+- A single long interruption no longer slows down the following frames.
+
+Checks: 751 tests on the bench. Tried in game in the pits: computing, saving and loading a qualifying setup, dry and wet, with AC in English and in French. Recorded laps, race setups and online sessions of this version are checked on the bench only.
+
 ## 1.0.0-beta.2.0.7 — 2026-12-23 — beta 2.0.7: Spanish, Italian and German, laps in the rain count again
 
 Why this update: a player asked for SetupLab in Spanish, and another reported that laps no longer counted in the rain. This version adds three languages and fixes the rain laps. From 1.5.4, click **Update** in the SetupLab window.

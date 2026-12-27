@@ -6,9 +6,13 @@ local Util = require('src/util')
 local M = {}
 
 M.appName = 'SetupLab'
+M.cleanupHelp = 'SetupLab range ses essais et ses versions écartées à l’arrêt. Seules les sauvegardes identiques à un fichier '
+  .. 'conservé peuvent partir à la Corbeille. Avant CSP 0.3, les fichiers restent en place.'
+M.updateHelp = 'Au stand, voiture arrêtée, SetupLab vérifie et installe le paquet depuis GitHub. Les fichiers remplacés sont '
+  .. 'sauvegardés. En cas d’échec, SetupLab tente de les restaurer et signale toute restauration incomplète.'
 -- Première bêta publique (décision de Vincent du 22/10/2026 : « on la présentera comme la version bêta numéro
 -- un, v1.0 ») ; les versions 1.0.0 à 1.7.0 d'avant étaient internes (CHANGELOG.md).
-M.version = '1.0.0-beta.2.0.7'
+M.version = '1.0.0-beta.2.0.7.1'
 M.milestone = 'J0 à J8 (qualification, course, mesure, DRS, ERS, interface, persistance), chargement dans la voiture, affinage, pluie, '
   .. 'activation, mémoire du circuit, validation avant enregistrement, vos temps réels, vos retouches gardées'
 M.schemaVersion = 1   -- version du format de stockage (§13) ; une version plus récente est ignorée
@@ -94,6 +98,7 @@ M.effectGroups = {
   { key = 'brakes', label = 'Freins', kinds = { brakeBias = true, brakePower = true, brakeDuct = true } },
   { key = 'engine', label = 'Moteur', kinds = { limiter = true, engineMap = true, ers = true, turbo = true,
     engineBrake = true } },
+  { key = 'fuelLoad', label = 'Carburant', kinds = { fuel = true } },
   { key = 'aids', label = 'Aides au pilotage', aids = true },
   { key = 'other', label = 'Autres réglages', other = true },
 }
@@ -218,10 +223,8 @@ M.help = {
   refineMinMinutes = 'Durée minimum de roulage, en minutes, avec le setup actuellement dans la voiture avant une proposition '
     .. '(en piste, voiture en mouvement). 0 : pas de durée minimum. Les tours et la durée doivent être atteints tous les deux.',
   language = 'Langue de toute l\'application : menus, messages, aides et overlay.',
-  companionUse = 'Coché, avec AdvancedIA en marche : les tours sous voiture de sécurité, VSC, drapeau rouge, double jaune ou '
-    .. 'avec une pénalité ne comptent qu\'au chrono d\'AC ; les règles de course (arrêts obligatoires, relais maximal, '
-    .. 'changement de gomme, DRS) entrent dans les calculs ; les voitures arrêtées ne comptent plus comme trafic ; le '
-    .. 'calcul laisse de la place à AdvancedIA. Rien n\'est jamais écrit dans AdvancedIA. Décoché : SetupLab l\'ignore.',
+  companionUse = 'Active les données de course d’AdvancedIA pour le calcul, le trafic et les tours neutralisés. Le partage local '
+    .. 'de SetupLab.state avec SpotterEngineer reste indépendant de cette option.',
   onlineActive = 'Coché (par défaut) : en ligne, SetupLab fonctionne exactement comme hors ligne, dans toutes les séances. '
     .. 'Comme hors ligne, un setup imposé par le serveur ne se charge pas, et un tour passé derrière ou à côté d\'une autre '
     .. 'voiture (aspiration, gêne) n\'est pas compté dans l\'analyse, mais reste dans vos temps d\'AC (en séance de course, '
@@ -293,7 +296,7 @@ M.K = {
   storeMaxString = 120,       -- chaîne stockée au plus (caractères sûrs seulement)
   storeCalTempTol = 10,       -- calibration reprise d'une séance précédente : piste à 10 °C près
   minHeightMargin = 0.001,    -- marge sur MIN_HEIGHT (m) : hauteur statique prévue, pas mesurée
-  modelVersion = 5,           -- version du modèle : une calibration ou une rugosité stockée par une autre est ignorée
+  modelVersion = 6,           -- version du modèle : une calibration ou une rugosité stockée par une autre est ignorée
                               -- (4 : 1.5.11, carrossage, ABS, inertie, roulement, portance, pointe des hybrides ;
                               -- 5 : 2.0.7, courbes et rapports dans l'empreinte de la voiture, audit C06)
   rollingLoadScale = 0.001,   -- résistance au roulement : charge × ROLLING_RESISTANCE_n / 1000 (1.5.11)
@@ -440,7 +443,7 @@ M.K = {
   vLimIterations = 20,        -- point fixe de la vitesse limite en virage
   vLimTolerance = 0.01,       -- convergence de la vitesse limite (m/s)
   shiftHysteresis = 3,        -- rétrogradation seulement 3 m/s sous la plage du rapport engagé
-  simTickPoints = 256,        -- points simulés entre deux rendus de main (DRS : deux vitesses limites par point)
+  simTickPoints = 128,        -- points simulés entre deux rendus de main (DRS : deux vitesses limites par point)
   simMinSpeed = 0.5,          -- vitesse plancher de l'intégration du temps (m/s)
   cornerSpeedTol = 0.3,       -- écart à v_lim sous lequel un point est limité par le virage (m/s)
   balanceTarget = 0.97,       -- équilibre visé : très léger sous-virage (E < 1)
@@ -523,6 +526,8 @@ M.K = {
   gearTopMarginRace = 0.03,   -- + 3 % en course (aspiration)
   gearTopTol = 0.04,          -- fenêtre : jusqu'à 4 % au-delà
   gearWindowSec = 0.2,        -- s de pénalité par % hors de la fenêtre
+  gearStepShare = 0.5,        -- écart entre deux vitesses : au moins la moitié du plus petit écart de la boîte montée (27/12/2026)
+  gearStepMin = 0.02,         -- et jamais moins de 2 %
   lapTimeEps = 0.0005,        -- s : deux temps au tour égaux à la milliseconde d'AC près
   raceLapsSliderMax = 150,    -- curseur des tours de la course (au-delà : saisie, jusqu'à K.raceMaxLaps)
   roadGripMin = 0.5,          -- grip de la piste hors de 0,5…1,1 : valeur aberrante (relecture du 29/10/2026)
@@ -543,7 +548,7 @@ M.K = {
                               -- ajusté sur carburant et niveaux d'usure (écart au relais exact ≈ 0,04 s/tour)
   raceMaxLaps = 500,          -- borne des tours de course (données de séance non fiables, D11)
   raceMaxMinutes = 1440,      -- borne de la durée de course
-  raceMaxFuelPerLap = 30,     -- borne de la consommation par tour (L)
+  raceMaxFuelPerLap = 30,     -- limite du simulateur de relais (L/tour), sans réduire le volume à embarquer
   -- carburant de course (constat de Vincent du 14/11/2026 : pas assez d'essence ; base commune des apps) : un tour de
   -- réserve (grille avant la ligne, tour de formation, consommation qui varie) et des litres de sécurité en plus
   raceFuelReserveLaps = 1,
@@ -633,6 +638,7 @@ M.K = {
   wetHoldSeconds = 20,        -- s de suite au-delà du seuil avant de basculer (choix de Vincent du 09/11/2026 : « le plus
                               -- réel » ; l'eau de CSP passait de 19 % à 39 % puis à rien en 90 s) ; première relecture : tel quel
   conditionsWaterStep = 0.25, -- écart d'eau sur la piste (0 à 1) qui rend un résultat pluie « calculé ailleurs »
+  waterSampleMaxAge = 300,   -- secondes avant de revenir à l'estimation globale
   -- Adhérence sur piste mouillée : hypothèses H25 à H28, à confirmer en jeu (la physique pluie de CSP n'est
   -- pas documentée) ; les tours mouillés les calibrent (facteurs par composé, propres au mouillé, §9.2)
   wetSurfaceLoss = { slick = 0.30, treaded = 0.10, rain = 0.12 }, -- H25 : perte d'adhérence, piste humide (humidité 1)

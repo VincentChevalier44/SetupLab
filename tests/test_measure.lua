@@ -609,7 +609,7 @@ end
 -- Rapport de Vincent (20/10/2026) : en essai et en journée circuit, calcul refusé dès que la piste se
 -- gommait ou chauffait. Séance d'essai avec voitures IA, piste qui évolue à chaque tour : découverte,
 -- tours, calcul, enregistrement et chargement s'enchaînent sans aucun refus.
-tests['M16 essai et journée circuit : piste qui évolue à chaque tour, aucun refus (rapport du 20/10/2026)'] = function()
+tests['M16 piste qui évolue à chaque tour : calcul autorisé, export périmé refusé puis recalculé'] = function()
   local h, app = boot('lamborghini_huracan_gt3_evo2', 'monza')
   h.sim.raceSessionType, h.sim.carsCount = 1, 30
   T.ok(waitFor(h, function() return app.discoveryState == 'done' end))
@@ -638,8 +638,13 @@ tests['M16 essai et journée circuit : piste qui évolue à chaque tour, aucun r
   T.near(app.quali.conditions.roadGrip, h.sim.roadGrip, 1e-9, 'calcul fait avec la piste du moment')
   for _ = 1, 3 do lap() end
   frames(h, 61, profile)
-  T.contains(app.quali.stale or '', 'piste', 'résultat signalé périmé, sans blocage')
+  T.contains(app.quali.stale or '', 'piste', 'résultat signalé périmé')
   T.eq(app.qualiBlocker(), nil)
+  local old = app.quali
+  app.handleIntents({ qualiSave = true })
+  T.ok(not old.saved, 'aucune écriture des valeurs périmées')
+  app.handleIntents({ qualiStart = true })
+  T.ok(waitFor(h, function() return app.quali ~= old and app.quali.state == 'done' end, profile))
   h.click = 'Enregistrer le setup tour rapide'
   frames(h, 1, profile)
   T.ok(app.quali.saved and app.quali.saved.ok, tostring(app.ui.message))

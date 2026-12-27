@@ -51,7 +51,7 @@ tests['ST05 portée de la file de rangement après changement de circuit'] = fun
   local w = assert(Exporter.writeNew(h, nom:sub(1,-5), texte))
   assert(w.ok and w.path == path)
   a.written[nom] = U.hashString(texte)
-  a.queueFileOp({op='corbeille',name=nom,hash=a.written[nom],why='essai abandonné'})
+  a.queueFileOp({op='corbeille',name=nom,hash=a.written[nom],expected=texte,why='essai abandonné'})
   local ancien = a.contextKey
   h.ac.getTrackID = function() return 'piste_B' end
   h.ac.getTrackFullID = h.ac.getTrackID

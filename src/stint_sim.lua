@@ -36,6 +36,8 @@ local floor, max, min, abs = math.floor, math.max, math.min, math.abs
 function M.plan(args)
   return {
     laps = max(1, floor(args.laps)), fuelStart = max(0, args.fuelStart or 0), fuelPerLap = max(0, args.fuelPerLap or 0),
+    -- L'autonomie annoncée reste fondée sur la consommation réelle, même si le calcul de masse est plafonné.
+    actualFuelPerLap = args.actualFuelPerLap,
     kmPerLapF = max(0, args.kmPerLapF or 0), kmPerLapR = max(0, args.kmPerLapR or 0),
     km0F = max(0, args.km0F or 0), km0R = max(0, args.km0R or 0),
     trafficFraction = Util.clamp(args.trafficFraction or 0, 0, 1),
@@ -242,7 +244,7 @@ end
 
 -- Un tour du relais (k) avec un setup physique ; factors : facteurs à appliquer (trafic, robustesse) ;
 -- drs : DRS dans ses zones (tour en trafic).
-local function lapRun(ev, setup, k, factors, drs)
+local function lapRun(ev, setup, k, factors, drs, timeOnly)
   local c = ev.conditions
   c.tyreKmF, c.tyreKmR = M.lapKm(ev.plan, k)
   c.factors = factors or ev.factors
@@ -253,7 +255,7 @@ local function lapRun(ev, setup, k, factors, drs)
   if eff == nil then return nil end
   ev.eff = eff
   if eff.belowMinHeight then return nil end
-  return Sim.run(ev.track, eff, ev.buf, ev.simOpts)
+  return Sim.run(ev.track, eff, ev.buf, ev.simOpts, timeOnly)
 end
 M.lapRun = lapRun
 
@@ -269,7 +271,9 @@ function M.evaluate(ev, setup, extraFactors)
   end
   local balance, stability, middleTime, middleLock, vMax = 0, 0, 0, 0, nil
   for i, k in ipairs(samples) do
-    local r = lapRun(ev, setup, k, nil)
+    -- Le tour du milieu et le dernier profil alimentent le bilan. Les autres ne servent qu’au chrono.
+    local timeOnly = i ~= ev.middle and (i < #samples or plan.trafficFraction > 0)
+    local r = lapRun(ev, setup, k, nil, nil, timeOnly)
     if r == nil then return math.huge, nil end
     times[i] = r.time
     if i == ev.middle then
@@ -301,7 +305,7 @@ function M.runExact(ev, setup)
   local total, best = 0, math.huge
   local first, last = nil, nil
   for k = 1, plan.laps do
-    local r = lapRun(ev, setup, k, nil)
+    local r = lapRun(ev, setup, k, nil, nil, k > 1 and k < plan.laps)
     if r == nil then return nil end
     laps[k] = r.time
     total = total + r.time
@@ -332,7 +336,7 @@ function M.runExact(ev, setup)
   return {
     laps = laps, total = total, mean = total / n, best = best, degradationPct = slope / max(1, best) * 100,
     critical = critical, balanceFirst = first, balanceLast = last,
-    fuelStart = plan.fuelStart, fuelEnd = max(0, plan.fuelStart - n * plan.fuelPerLap),
+    fuelStart = plan.fuelStart, fuelEnd = max(0, plan.fuelStart - n * (plan.actualFuelPerLap or plan.fuelPerLap)),
   }
 end
 

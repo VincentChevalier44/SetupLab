@@ -4,7 +4,7 @@ LuaJIT 2.1 via lupa (le même moteur que CSP), mode strict des globales, linter 
 auto-tests, suites tests/test_*.lua, endurance optionnelle (--soak).
 Aucun fichier du jeu n'est modifié ; seul tests/results.json est écrit.
 
-Usage : python -I tests/run_tests.py [--soak] [--filter TEXTE]
+Usage : python -I tests/run_tests.py [--soak] [--filter TEXTE] [--wait-cpu POURCENT]
 """
 from pathlib import Path
 import argparse
@@ -48,6 +48,9 @@ def lint_self_tests():
         ('src/caps.lua', 'local n = "x"\nlocal x = require(n)\nreturn x\n', 'dynamic require'),
         ('src/datasource.lua', 'local M = {}\nfunction M.f(h) return h.io.save("a", "b") end\nreturn M\n',
          'write API outside allowed module: save'),
+        ('src/datasource.lua', "local M = {}\nfunction M.f(U, h) return U.get(h.io, 'copyFile') end\nreturn M\n",
+         'write API outside allowed module: copyFile'),
+        ('SetupLab.lua', "local h = {}\nh.io.copyFile('a', 'b', true)\n", 'write API outside allowed module: copyFile'),
         ('SetupLab.lua', 'local h = {}\nh.ac.setSetupSpinnerValue("WING_1", 3)\n', 'forbidden setup mutation'),
         ('src/ui.lua', 'local M = {}\nfunction M.f(h) h.ac:loadSetup("x") end\nreturn M\n', 'forbidden setup mutation'),
         ('SetupLab.lua', 'local h = {}\nh.ac.setPitstopSpinnerValue("PRESSURE_LF", 19)\n', 'forbidden setup mutation'),
@@ -90,12 +93,16 @@ def lint_self_tests():
     errors = lint.Checker(APP / 'src/exporter.lua', loader).run()
     if errors:
         failures.append(f'ac.loadSetup refusé dans l\'exporteur (D8 amendé) : {errors}')
+    copy = "local M = {}\nfunction M.f(h, a, b) return h.io.copyFile(a, b, true) end\nreturn M\n"
+    errors = lint.Checker(APP / 'src/exporter.lua', copy).run()
+    if errors:
+        failures.append(f'io.copyFile refusé dans le module de publication : {errors}')
     glue = "local Util = require('src/util')\nlocal ok, ffi = pcall(require, 'ffi')\n" \
            "SETUPLAB = { u = Util, f = ok and ffi }\nfunction script.SETUPLAB__UPDATE(dt) return ac, dt end\n"
     errors = lint.Checker(APP / 'SetupLab.lua', glue).run()
     if errors:
         failures.append(f'faux positifs sur la colle : {errors}')
-    return len(cases) + 2, failures
+    return len(cases) + 4, failures
 
 
 def epoch_cases():
@@ -104,6 +111,33 @@ def epoch_cases():
         d = datetime.datetime(1970, 1, 1, tzinfo=datetime.timezone.utc) + datetime.timedelta(seconds=t)
         out.append([t, d.year, d.month, d.day, d.hour, d.minute, d.second])
     return out
+
+
+def format_cases():
+    """Formats de L.f, y compris les variantes au singulier et au pluriel du tableau de bord."""
+    from tools.extract_keys import files, tokenize
+    cases = set()
+    for path in files():
+        if path.name.startswith('lang_'):
+            continue
+        source = path.read_text(encoding='utf-8')
+        if 'L.f(' not in source:
+            continue
+        tokens = tokenize(source)
+        for i, t in enumerate(tokens):
+            if t != ('name', 'L') or tokens[i+1:i+4] != [('op', '.'), ('name', 'f'), ('op', '(')]:
+                continue
+            j, stop = i + 4, ('op', ',')
+            while j < len(tokens) and tokens[j] != stop:
+                kind, value = tokens[j]
+                if kind == 'str':
+                    while tokens[j+1] == ('op', '..') and tokens[j+2][0] == 'str':
+                        value += tokens[j+2][1]
+                        j += 2
+                    if '%' in value:
+                        cases.add(value)
+                j += 1
+    return tuple(sorted(cases))
 
 
 def runtime():
@@ -131,6 +165,7 @@ def runtime():
             cache[key] = hit
         return hit
     py['measure'] = measure
+    py['formatCases'] = format_cases
     # avec les polices que le jeu affiche vraiment (Segoe UI à la place de Barlow Condensed, tests/fontmetrics.py)
     py['measureGame'] = lambda spec, size, text, wrap: measure(spec, size, text, wrap, True)
     # lecture d'un fichier de l'app (manifest.ini…) : io n'existe pas dans l'hôte de test
@@ -148,14 +183,61 @@ def runtime():
     return lua
 
 
+class HostLoad:
+    """Option de mesure. Chaque attente précède le chronomètre du test, y compris pour l'endurance."""
+    interval = 0.25
+    timeout = 120.0
+
+    def __init__(self, limit, cpu_percent):
+        self.limit = limit
+        self.cpu_percent = cpu_percent
+
+    def before(self, name):
+        start = time.perf_counter()
+        samples = []
+        while True:
+            samples = (samples + [self.cpu_percent(interval=self.interval)])[-2:]
+            waited = time.perf_counter() - start
+            ready = len(samples) == 2 and max(samples) <= self.limit
+            if ready or waited >= self.timeout:
+                break
+        # À l'échéance, le test s'exécute quand même, avec ses seuils d'origine.
+        status = 'prêt' if ready else 'délai atteint'
+        print(f'READY {name} {status}, attente {waited:.2f} s, charge {samples[-1]:.1f} %', flush=True)
+        self.observation = {'ready': ready, 'samplesPct': samples, 'waitSeconds': round(waited, 4)}
+        self.cpu_percent(interval=None)
+        self.cpu_start = time.process_time()
+
+    def after(self, entry, elapsed):
+        cpu = time.process_time() - self.cpu_start
+        # Les compteurs de la machine ont une résolution limitée pour les tests très courts.
+        load = self.cpu_percent(interval=None) if elapsed >= 0.1 else None
+        entry['host'] = {**self.observation, 'cpuSeconds': round(cpu, 4), 'elapsedSeconds': round(elapsed, 4),
+                         'globalPct': load}
+
+
 def main():
     sys.stdout.reconfigure(encoding='utf-8', errors='replace')
     parser = argparse.ArgumentParser()
     parser.add_argument('--soak', action='store_true', help='endurance : 1 000 découvertes enchaînées')
     parser.add_argument('--filter', default='', help='ne lance que les tests dont le nom contient ce texte')
+    parser.add_argument('--wait-cpu', type=int, metavar='POURCENT',
+                        help='attendre avant chaque test deux relevés de charge sous ce plafond, au plus 120 s')
     args = parser.parse_args()
+    monitor = None
+    if args.wait_cpu is not None:
+        if not 1 <= args.wait_cpu <= 100:
+            parser.error('--wait-cpu attend un pourcentage entier de 1 à 100')
+        try:
+            import psutil
+        except ImportError:
+            parser.error('--wait-cpu requiert psutil, voir tests/requirements.txt')
+        monitor = HostLoad(args.wait_cpu, psutil.cpu_percent)
     results = {'date': datetime.datetime.now().isoformat(timespec='seconds'), 'tests': {}}
 
+    if monitor:
+        results['cpuWait'] = {'targetPct': monitor.limit, 'timeoutSeconds': monitor.timeout,
+                              'sampleSeconds': monitor.interval, 'psutil': psutil.__version__}
     files, lint_errors = lint.run()
     # dictionnaire anglais à jour (tests/tools/gen_lang.py)
     import importlib.util
@@ -204,10 +286,17 @@ def main():
         for name in sorted(suite.keys()):
             if args.filter and args.filter not in name:
                 continue
+            if name in results['tests']:
+                raise ValueError(f'Identifiant de test déjà utilisé {name!r} dans {file.name}')
+            if monitor:
+                monitor.before(name.split()[0])
             started = time.perf_counter()
             ok, err = protect(suite[name])
-            seconds = round(time.perf_counter() - started, 4)
+            elapsed = time.perf_counter() - started
+            seconds = round(elapsed, 4)
             entry = {'ok': bool(ok), 'seconds': seconds, 'suite': file.stem}
+            if monitor:
+                monitor.after(entry, elapsed)
             if ok:
                 print(f'PASS {name} ({seconds:.3f} s)', flush=True)
             else:
@@ -218,15 +307,21 @@ def main():
     if args.soak:
         load, _ = fresh()
         soak = load((TESTS / 'soak.lua').as_posix())
+        if monitor:
+            monitor.before('SOAK')
         started = time.perf_counter()
         try:
             value = soak(1000)
             summary = {k: value[k] for k in value.keys()}
             results['soak'] = {'ok': True, **summary}
-            print(f'SOAK {json.dumps(summary, ensure_ascii=False)}', flush=True)
         except Exception as exc:  # erreur Lua remontée par lupa
             results['soak'] = {'ok': False, 'error': str(exc), 'seconds': time.perf_counter() - started}
-            print(f'SOAK ÉCHEC {exc}', flush=True)
+        if monitor:
+            monitor.after(results['soak'], time.perf_counter() - started)
+        if results['soak']['ok']:
+            print(f'SOAK {json.dumps(summary, ensure_ascii=False)}', flush=True)
+        else:
+            print(f"SOAK ÉCHEC {results['soak']['error']}", flush=True)
 
     failures = sum(not t['ok'] for t in results['tests'].values())
     failures += len(lint_errors) + len(self_failures)

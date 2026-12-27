@@ -8,6 +8,8 @@
 -- fois par onglet : deux boutons de même identifiant ImGui, et l'un des deux ne réagit plus.
 
 local Util = require('src/util')
+local Memory = require('src/track_memory')
+local Conditions = require('src/conditions')
 local Config = require('src/config')
 local Caps = require('src/caps')
 local SetupSpace = require('src/setup_space')
@@ -20,6 +22,9 @@ local Explain = require('src/explain')
 local M = {}
 
 local K = Config.K
+local KINDS = { 'quali', 'race' }
+local BUCKETS = { 'sec', 'pluie' }
+local BUTTON_STYLES = { 'Button', 'ButtonHovered', 'ButtonActive' }
 
 -- Couleurs des contrôles ImGui (repli sans le thème) : jetons du kit « Racing 26 » (src/skin.lua), une seule palette.
 local C = Skin.COLORS
@@ -180,7 +185,8 @@ end
 -- seulement les tours de la version elle-même ; ceux de l'essai complet ne sont jamais prêtés à une version partielle
 -- (des réglages refusés y étaient) : M.trialLaps les donne à part.
 local function versionLaps(app, e)
-  return realLaps(app, e.family, e.bucket)
+  local family = e.status == 'essai' and e.trial and e.trial.family or e.preview and e.preview.family or e.family
+  return realLaps(app, family, e.bucket)
 end
 
 function M.trialLaps(app, e)
@@ -194,13 +200,12 @@ local function realTime(stats, kind)
   if stats == nil then return nil end
   if kind ~= 'race' then return Util.isFinite(stats.acBest) and stats.acBest or nil end
   -- tours de rythme de course (14/11/2026 : trafic et incidents comptés par AC compris, aussi en essai)
-  if (stats.raceCount or 0) > 0 then return stats.raceSum / stats.raceCount end
-  if (stats.count or 0) == 0 then return nil end
-  return stats.sum / stats.count
+  return Memory.sessionTime(stats, kind)
 end
 
 -- Meilleur tour propre de la séance (sans trafic ni incident : celui de l'analyse) quand il diffère du meilleur tour d'AC :
 -- son temps, false sans tour propre, nil s'il est le même.
+M.comparisonTime = Memory.sessionTime
 local function cleanBestApart(stats, kind)
   if kind == 'race' or stats == nil or not Util.isFinite(stats.acBest) then return nil end
   local clean = stats.sessionBest
@@ -225,9 +230,8 @@ end
 -- tour rapide, les tours valides.
 local function lapCount(stats, kind)
   if stats == nil then return 0 end
-  if kind == 'race' then return (stats.raceCount or 0) > 0 and stats.raceCount or (stats.count or 0) end
-  -- tour rapide : tours propres (sans les tours de course en trafic ou avec incident)
-  return stats.clean or 0
+  if kind == 'race' then return (Memory.pace(stats)) end
+  return stats.sessionCount or stats.clean or 0
 end
 M.lapCount = lapCount
 
@@ -277,14 +281,14 @@ local function colored(host, text, color)
 end
 
 -- Police CSP (ui.Font : Small, Title…) le temps de fn ; sans elle, police courante.
-local function withFont(host, name, fn)
+local function withFont(host, name, fn, ...)
   local ui = host.ui
   local fonts = Util.get(ui, 'Font')
   local pushed = false
   if type(fonts) == 'table' and fonts[name] ~= nil then pushed = Util.call(ui.pushFont, fonts[name]) end
-  -- police toujours rendue, même sur une erreur de fn (sinon tout le texte suivant reste dans cette police)
-  local ok, err = pcall(fn)
-  if pushed then Util.call(ui.popFont) end
+  if not pushed then return fn(...) end
+  local ok, err = pcall(fn, ...)
+  Util.call(ui.popFont)
   if not ok then error(err, 0) end
 end
 
@@ -307,7 +311,7 @@ end
 
 -- Texte secondaire, en petit, qui revient à la ligne (fenêtre étroite).
 local function small(host, text, color)
-  withFont(host, 'Small', function() wrapped(host, text, color) end)
+  withFont(host, 'Small', wrapped, host, text, color)
 end
 
 -- Infobulle de l'élément précédent, au survol (texte brut : « % » sans danger), largeur bornée.
@@ -408,14 +412,14 @@ local function tiles(host, state, list, palette)
       Util.call(ui.drawRectFilled, p, q, palette.tile, 4)
     end
     p.x, p.y = x + 8, y + 4
-    withFont(host, 'Small', function() ui.drawText(t.label, p, palette.muted) end)
+    withFont(host, 'Small', ui.drawText, t.label, p, palette.muted)
     p.x, p.y = x + 8, y + 19
     local value = t.value
     if ui.skin then
       local okF, fitted = Util.call(ui.skin.fitIn, 'display', L.t(tostring(value)), Skin.SIZE.title, math.max(20, width - 16))
       if okF and fitted then value = fitted end
     end
-    withFont(host, 'Title', function() ui.drawText(value, p, t.color or palette.text) end)
+    withFont(host, 'Title', ui.drawText, value, p, t.color or palette.text)
   end
 end
 
@@ -449,7 +453,7 @@ local function actionButton(host, state, palette, label, style, full)
   local styles = Util.get(ui, 'StyleColor')
   local pushed = 0
   if style and type(styles) == 'table' then
-    for _, slot in ipairs({ 'Button', 'ButtonHovered', 'ButtonActive' }) do
+    for _, slot in ipairs(BUTTON_STYLES) do
       local color = palette[style .. slot]
       if styles[slot] ~= nil and color ~= nil and Util.call(ui.pushStyleColor, styles[slot], color) then pushed = pushed + 1 end
     end
@@ -533,8 +537,20 @@ function M.physicalText(kind, value)
 end
 
 -- Écart signé « -0.330 s » (négatif : plus rapide).
+-- Conserver le signe du temps affiché uniquement si la différence atteint la milliseconde arrondie.
+local function signedDelta(value, compact)
+  if math.abs(value) < K.lapTimeEps then return '0.000' end
+  local magnitude = Util.fmt(math.abs(value), 3)
+  if compact then magnitude = magnitude:gsub('^0', '') end
+  return (value < 0 and '-' or '+') .. magnitude
+end
+
+function M.compactGain(gain)
+  return signedDelta(-gain, true)
+end
+
 local function gainText(gain, suffix)
-  return (gain >= 0 and '-' or '+') .. Util.fmt(math.abs(gain), 3) .. ' s' .. (suffix or '')
+  return signedDelta(-gain) .. ' s' .. (suffix or '')
 end
 
 -- Durée réelle estimée d'un calcul (A13) : coût mesuré d'une évaluation, tranche et fréquence d'images.
@@ -602,12 +618,24 @@ end
 -- Confiance du modèle : celle du dernier calcul terminé (composé retenu calibré ou non), sinon
 -- calibration disponible pour un composé. Renvoie « calibré », « non calibré » ou « non calibré
 -- (calibration disponible) ».
+-- La vue et l'enregistrement doivent décrire le même choix, y compris après un tri.
+function M.resultFor(q, entry)
+  local e = entry or (q and q.decision)
+  if e and (e.expired or e.status == 'écartée' or e.selectionNote) then return nil end
+  if q and (not entry or q.decision == entry) and (q.expired or q.invalidConditions) then return nil end
+  if e then return e.view end
+  return q and q.state == 'done' and q.result or nil
+end
+
 function M.modelState(app)
-  local latest = nil
-  for _, q in ipairs({ app.quali, app.race }) do
-    if q and q.state == 'done' and q.result and (latest == nil or (q.doneAt or 0) >= (latest.doneAt or 0)) then latest = q end
+  local latest, at = nil, nil
+  for _, kind in ipairs(KINDS) do
+    local q = app[kind]
+    local result = M.resultFor(q)
+    if result and (not at or (q.doneAt or 0) >= at) then latest, at = result, q.doneAt or 0 end
   end
-  if latest then return latest.result.calibrated and 'calibré' or 'non calibré' end
+  if latest and latest.ers and latest.ers.uncertain then return 'ERS incertain' end
+  if latest then return latest.calibrated and 'calibré' or 'non calibré' end
   for _, c in pairs(app.calibrations or {}) do
     local r = c.result or c.previous
     if r and r.usable then return 'non calibré (calibration disponible)' end
@@ -810,10 +838,12 @@ local function raceLines(host, r, palette)
   wrapped(host, 'Course : ' .. race.laps .. ' tours (' .. race.lapsSource .. ') ; relais de ' .. race.stintLaps .. ' tours'
     .. (race.stops > 0 and (', ' .. race.stops .. ' arrêt(s) au stand (' .. (race.stopsBy or 'réservoir')
       .. ')') or ''),
-    palette[race.assumed and 'pending' or 'available'])
+    palette[(race.fuelState == 'impossible' or race.rules and race.rules.impossible) and 'unavailable'
+      or race.assumed and 'pending' or 'available'])
   ui.textWrapped('Carburant : ' .. Util.fmt(race.fuelFrom, 0) .. ' -> ' .. Util.fmt(race.fuelStart, 0) .. ' L ('
     .. Util.fmt(race.fuelPerLap, 2) .. ' L/tour, source ' .. race.fuelSource .. ', marge ' .. Util.fmt(race.margin * 100, 0) .. ' %'
-    .. (race.reserveLaps and (', réserve ' .. race.reserveLaps .. ' tour + ' .. Util.fmt(race.safetyLiters, 0) .. ' L') or '') .. ')')
+    .. (race.fuelState == 'réserve' and race.reserveLaps and (', réserve ' .. race.reserveLaps .. ' tour + '
+      .. Util.fmt(race.safetyLiters, 0) .. ' L') or '') .. ')')
   -- avertissement carburant : avec les alertes du résultat (M.resultNotes, les deux écrans)
   -- règles de course d'AdvancedIA (1.5.12), seulement quand elles s'appliquent
   if race.rules then
@@ -866,7 +896,7 @@ end
 local function wetTrackText(c)
   return 'Piste : humidité ' .. Util.fmt((c.wetness or 0) * 100, 0) .. ' %, eau ' .. Util.fmt((c.water or 0) * 100, 0)
     .. ' % ; eau sous les pneus ' .. (Util.isFinite(c.waterMm) and (Util.fmt(c.waterMm, 2) .. ' mm, mesurée sur le dernier tour')
-    or (Util.fmt((c.water or 0) * Config.K.wetWaterDepthMax, 1) .. ' mm, estimée'))
+    or (Util.fmt(Conditions.depth(c), 1) .. ' mm, estimée'))
 end
 
 local function wetLines(host, q, r, palette)
@@ -914,6 +944,10 @@ end
 -- Réglages proposés (valeur actuelle › proposée, crans, gain), triés par gain ; explication au survol.
 local function changesTable(host, kind, r, palette)
   local ui = host.ui
+  if #r.changes == 0 then
+    if (r.deltas and (r.deltas.fuel or 0) ~= 0) or (r.compound and r.compound.changed) then return end
+    for _, aid in pairs(r.aids or {}) do if aid.to ~= nil then return end end
+  end
   if #r.changes == 0 and r.refined == 0 then
     wrapped(host, 'Recherche incomplète : aucun optimum raffiné. Augmenter la tranche de calcul ou le budget, puis relancer.',
       palette.pending)
@@ -937,7 +971,8 @@ local function changesTable(host, kind, r, palette)
     local gain = c.atBound and { text = 'à confirmer', color = palette.pending, tip = 'Optimum en limite de la plage explorée.' }
       or (c.required and { text = 'requis', color = palette.pending,
         tip = 'Sans ce réglage, le setup proposé ne serait plus valide (hauteur minimale…) : pas un gain au chrono.' })
-      or { text = gainText(c.contribution), color = c.contribution > 0 and palette.available or palette.muted }
+      or (r.partial and { text = '—', color = palette.muted })
+      or { text = gainText(c.contribution), color = c.contribution >= K.lapTimeEps and palette.available or palette.muted }
     if narrow then
       rows[#rows + 1] = { label, from .. ' › ' .. to .. ' (' .. clicks .. ')', gain }
     else
@@ -1031,7 +1066,7 @@ local function loadFollow(host, app, _, kind, palette, where)
   end
   local check, test = app.loadCheck, app.loadTest
   if check and check.kind == kind then
-    small(host, 'Chargement demandé : vérification du setup en cours…', palette.muted)
+    small(host, app.Loader.waiting(check), palette.muted)
   elseif test and test.kind == kind then
     wrapped(host, test.ok and ('Chargé et vérifié dans la voiture : ' .. tostring(test.path))
       or ('Dernier chargement : ' .. tostring(test.reason)), palette[test.ok and 'available' or 'pending'])
@@ -1119,7 +1154,7 @@ local function realText(stats, kind)
   local t = realTime(stats, kind)
   if t == nil then return '—' end
   -- tour rapide : les tours propres de la séance (comme le meilleur tour affiché) ; course : ceux de l'analyse
-  local n = kind == 'race' and ((stats.raceCount or 0) > 0 and stats.raceCount or (stats.count or 0)) or (stats.sessionCount or 0)
+  local n = lapCount(stats, kind)
   local s = n > 1 and 's' or ''
   local apart = cleanBestApart(stats, kind)
   if apart == false then return M.lapTime(t) .. ' (AC · aucun tour propre)' end
@@ -1132,7 +1167,8 @@ local function itemText(e, item)
   local c = item.change
   if c then
     return L.t(c.var.label) .. ' ' .. M.physicalText(c.var.kind, c.from) .. ' › ' .. M.physicalText(c.var.kind, c.to)
-      .. ' (' .. gainText(c.contribution or 0) .. ')'
+      .. (c.required and (' (' .. L.t('requis') .. ')')
+        or (not e.selectionNote and not e.partial and not e.preview and c.contribution and (' (' .. gainText(c.contribution) .. ')') or ''))
   elseif item.compound then
     return (L.t('Composé de pneus : %s'):gsub('%%s', tostring(e.compound and e.compound.name), 1))
   end
@@ -1170,16 +1206,21 @@ local function effectsList(host, app, intents, e, palette, kind)
   if not open then return end
   for _, g in ipairs(groups) do
     withFont(host, 'Small', function()
-      colored(host, L.t(g.label):upper() .. ' · ' .. (L.t('%s prévu'):gsub('%%s', gainText(g.contribution or 0), 1)),
-        palette.muted)
+      local estimate = not e.partial and not e.preview and not e.selectionNote and g.measured and g.contribution
+      local note = estimate and (' · ' .. (L.t('%s prévu'):gsub('%%s', gainText(estimate), 1))) or ''
+      colored(host, L.t(g.label):upper() .. note, palette.muted)
     end)
     for _, item in ipairs(g.items) do
       local id = '###effect_' .. kind .. '_' .. e.version .. '_' .. item.key
-      if actionButton(host, app.ui, palette, (item.keep and 'Gardé' or 'Refusé') .. id, item.keep and 'go' or 'danger', false) then
-        intents.effect = { version = e.version, key = item.key, keep = not item.keep }
+      if item.required then
+        colored(host, L.t('requis'), palette.pending)
+      else
+        if actionButton(host, app.ui, palette, (item.keep and 'Gardé' or 'Refusé') .. id, item.keep and 'go' or 'danger', false) then
+          intents.effect = { version = e.version, key = item.key, keep = not item.keep }
+        end
+        tip(host, item.keep and 'Gardé : ce réglage sera dans la version validée. Un clic pour le refuser.'
+          or 'Refusé : ce réglage garde son ancienne valeur, dans cette version et dans les calculs suivants. Un clic pour le garder.')
       end
-      tip(host, item.keep and 'Gardé : ce réglage sera dans la version validée. Un clic pour le refuser.'
-        or 'Refusé : ce réglage garde son ancienne valeur, dans cette version et dans les calculs suivants. Un clic pour le garder.')
       host.ui.sameLine()
       colored(host, itemText(e, item), palette[item.keep and 'text' or 'muted'])
     end
@@ -1200,24 +1241,24 @@ function M.versionModel(app, r, e, kind, suffix)
   local mine, before = versionLaps(app, e), realLaps(app, e.originFamily, e.bucket)
   local tMine, tBefore = realTime(mine, kind), realTime(before, kind)
   m.mine, m.before, m.tMine, m.tBefore = mine, before, tMine, tBefore
-  if e.status == 'écartée' then return m end
+  if e.status == 'écartée' or e.expired then return m end
+  local comparable, prior = Memory.sessionTime(mine, kind), Memory.sessionTime(before, kind)
   if m.driven or tMine then
     local line = 'Vos temps : ' .. v .. ' ' .. realText(mine, kind) .. ' ; avant ' .. realText(before, kind)
-    if tMine and tBefore then
-      local diff = tBefore - tMine
+    local altered = e.trial and e.trial.text ~= (e.preview and e.preview.text or e.text)
+    if not e.selectionNote and not altered and comparable and prior and comparable == tMine and prior == tBefore then
+      local diff = prior - comparable
       m.realGain = diff
-      line = line .. ' ; gain réel ' .. gainText(diff) .. (e.partial
-        and (' (prévu pour l\'essai complet ' .. gainText(e.gain) .. ', à recalculer pour les réglages gardés)')
-        or (' (prévu ' .. gainText(e.gain) .. ')'))
+      line = line .. ' ; gain réel ' .. gainText(diff) .. ' (prévu ' .. gainText(e.gain) .. ')'
       if lapCount(mine, kind) >= 2 and lapCount(before, kind) >= 2 and math.abs(diff) > K.validateTolAbs then
         m.verdict = diff > 0 and 'faster' or 'slower'
       end
     end
     m.timesLine = line
   end
-  local trial = e.partial and M.trialLaps(app, e) or nil
+  local trial = M.trialLaps(app, e)
   if trial and realTime(trial, kind) then
-    m.trialLine = 'Avec l\'essai complet (réglages refusés compris) : ' .. realText(trial, kind)
+    m.trialLine = L.f('Temps avec la sélection précédente · %s', realText(trial, kind))
   end
   local kept, total = 0, 0
   for _, g in ipairs(e.groups or {}) do
@@ -1243,8 +1284,8 @@ function M.versionModel(app, r, e, kind, suffix)
   elseif e.status == nil then
     local trial = base .. '_' .. (app.fileWords and app.fileWords().trial or 'essai')
     acts.try = { label = 'Essayer ' .. v .. suffix, intent = { refineJudge = { version = e.version, verdict = 'essayer' } },
-      tip = 'Écrit ' .. trial .. '.ini (le setup proposé entier) et le met dans la voiture, au stand ; ce fichier part à la '
-        .. 'Corbeille une fois chargé. Rien n\'est gardé avant la validation.' }
+      tip = 'Au stand, SetupLab écrit ' .. trial .. '.ini avec les réglages gardés et vérifie leur chargement. Validez pour '
+        .. 'garder cette version.' }
     acts.validate = { label = 'Valider sans essai' .. partial .. ' · la met dans la voiture###Valider ' .. v .. suffix,
       intent = { refineJudge = { version = e.version, verdict = 'valider' } },
       tip = 'Enregistre tout de suite ' .. base .. '.ini (réglages gardés), sans l\'essayer, et le met dans la voiture ; il '
@@ -1264,11 +1305,10 @@ function M.versionModel(app, r, e, kind, suffix)
   acts.restart = { label = 'Recommencer (ne pas garder ' .. v .. ')' .. suffix,
     intent = { refineJudge = { version = e.version, verdict = 'écarter' } }, style = m.verdict == 'slower' and 'danger' or nil,
     tip = e.status == 'validée'
-      and ('Cette version n\'est plus réutilisée : la référence d\'avant revient, et le setup d\'avant retourne dans la voiture si '
-        .. 'elle y est ; son fichier part à la Corbeille de Windows dès que la voiture est arrêtée (suppression définitive avant '
-        .. 'CSP 0.3).')
-      or ('Cette version n\'est ni gardée ni réutilisée ; si elle est dans la voiture, le setup d\'avant y revient (un clic, au '
-        .. 'stand). SetupLab propose ensuite autre chose avec vos prochains tours. Son fichier d\'essai part à la Corbeille.') }
+      and ('Rétablit la référence précédente si elle reste disponible. Au stand, SetupLab peut la recharger et ranger le fichier '
+        .. 'de cette version.')
+      or ('Écarte cette version. Au stand, SetupLab peut recharger le setup précédent. Une nouvelle proposition suivra après vos '
+        .. 'prochains tours.') }
   acts.lock = { label = 'Figer ' .. v .. suffix .. ' (cadenas)', intent = { refineLock = e.version },
     tip = 'Valide (réglages gardés) et verrouille : gardé en mémoire pour ce circuit, cette séance et cet état de piste, '
       .. 'proposé à chaque visite ; l\'affinage automatique s\'arrête. Déverrouillable (onglet Mémoire).' }
@@ -1284,6 +1324,8 @@ local function versionBlock(host, app, intents, r, e, palette, suffix, kind)
   local ui = host.ui
   local m = M.versionModel(app, r, e, kind, suffix)
   local v, driven, acts = m.v, m.driven, m.actions
+  if e.expired then small(host, v .. ' · ' .. e.expired, palette.pending) return end
+  if e.selectionNote then wrapped(host, e.selectionNote, palette.pending) end
   if e.status == 'écartée' then
     small(host, v .. ' non gardée : pas reproposée.' .. (driven and ' Encore dans la voiture : charger la référence au stand.' or ''),
       palette[driven and 'pending' or 'muted'])
@@ -1304,10 +1346,13 @@ local function versionBlock(host, app, intents, r, e, palette, suffix, kind)
     local ready = e.ready ~= false
     local analyzed = lapCount(before, kind)
     stepsLine(host, palette, 2)
-    wrapped(host, v .. (ready and ' prête : gain prévu ' or ' en préparation : gain prévu provisoire ') .. Util.fmt(e.gain, 3) .. ' s'
-      .. (tBefore and (' ; objectif estimé ' .. M.lapTime(tBefore - e.gain) .. ' (votre ' .. M.lapTime(tBefore)
-        .. ' moins le gain prévu)') or (kind == 'race' and ' ; roulez un tour de course pour un objectif sur vos temps'
-          or ' ; roulez un tour propre pour un objectif sur vos temps')), palette.accent)
+    if not e.selectionNote then
+      tBefore = Memory.sessionTime(before, kind)
+      wrapped(host, v .. (ready and ' prête : gain prévu ' or ' en préparation : gain prévu provisoire ') .. Util.fmt(e.gain, 3) .. ' s'
+        .. (tBefore and (' ; objectif estimé ' .. M.lapTime(tBefore - e.gain) .. ' (votre ' .. M.lapTime(tBefore)
+          .. ' moins le gain prévu)') or (kind == 'race' and ' ; roulez un tour de course pour un objectif sur vos temps'
+            or ' ; roulez un tour propre pour un objectif sur vos temps')), palette.accent)
+    end
     if raceRun(app) or (raceIn(app) and not ready) then
       small(host, 'SetupLab continue d\'analyser vos tours de course (' .. raceLapsLine(app, e) .. ') ; elle vous sera proposée '
         .. 'à l\'arrivée, pour votre prochaine course. Rien n\'est chargé pendant la course.', palette.pending)
@@ -1436,14 +1481,15 @@ local function refineCard(host, app, intents, kind, palette)
         local e = r.history[i]
         local mine = e.version and versionLaps(app, e) or nil
         local before = e.version and realLaps(app, e.originFamily, e.bucket) or nil
-        local tm, tb = realTime(mine, kind), realTime(before, kind)
+        local tm, tb = Memory.sessionTime(mine, kind), Memory.sessionTime(before, kind)
+        local pending = e.expired or e.selectionNote or (e.trial and e.trial.text ~= (e.preview and e.preview.text or e.text))
+        if pending or tm ~= realTime(mine, kind) or tb ~= realTime(before, kind) then tb = nil end
         rows[#rows + 1] = {
           { text = e.version and ('v' .. e.version) or '—', color = e.version and palette.text or palette.muted,
-            tip = (e.file or e.note or '') .. '\nTemps simulés par le modèle (calé sur vos tours) : départ '
+            tip = e.expired or e.selectionNote or (e.file or e.note or '') .. '\nTemps simulés par le modèle (calé sur vos tours) : départ '
               .. M.lapTime(e.timeCurrent) .. ', prévu ' .. M.lapTime(e.timeProposed) },
           { text = e.version and realText(mine, kind) or (e.note or '—'), color = tm and palette.text or palette.muted },
-          { text = gainText(e.gain) .. (e.partial and ' *' or ''), color = e.gain > 0 and palette.available or palette.muted,
-            tip = e.partial and 'Gain prévu pour l\'essai complet : à recalculer pour les seuls réglages gardés' or nil },
+          { text = pending and '—' or gainText(e.gain), color = not pending and e.gain > 0 and palette.available or palette.muted },
           { text = (tm and tb) and gainText(tb - tm) or '—',
             color = (tm and tb) and palette[(tb - tm) > 0 and 'available' or 'unavailable'] or palette.muted },
           { text = e.status == 'écartée' and 'non gardée' or e.status or (e.version and 'à juger' or (e.count and ('×' .. e.count)
@@ -1482,6 +1528,7 @@ local function computeArea(host, app, intents, kind, palette)
   end
   -- découverte en cours : le bouton reste, le calcul suivra la découverte
   if app.discoveryState == 'running' and not app.inert then blocker = nil end
+  local checking = app.setupWait and app.setupWait()
   if app.pendingComputes and app.pendingComputes[kind] then
     wrapped(host, 'Calcul ' .. spec.name .. ' lancé dès la fin de la découverte…', palette.pending)
     if ui.button(spec.cancel) then intents[kind .. 'Cancel'] = true end
@@ -1496,6 +1543,8 @@ local function computeArea(host, app, intents, kind, palette)
       ui.sameLine()
       small(host, 'Meilleur gain provisoire : ' .. Util.fmt(o.currentJ - o.bestJ, 3) .. ' s (critère pénalisé)', palette.muted)
     end
+  elseif checking then
+    small(host, checking, palette.pending)
   elseif raceWhy then
     small(host, 'Calcul course en attente : ' .. raceWhy .. '.', palette.pending)
   elseif blocker then
@@ -1534,7 +1583,7 @@ local function resultTiles(host, app, kind, q, r, palette)
   local summary
   local pending = 0
   for _, c in ipairs(r.changes) do
-    if c.atBound then pending = pending + math.max(0, c.contribution) end
+    if c.atBound and not r.partial then pending = pending + math.max(0, c.contribution) end
   end
   if kind == 'race' then
     summary = 'Tour moyen du relais : actuel ' .. M.lapTime(r.timeCurrent) .. ' -> proposé ' .. M.lapTime(r.timeProposed)
@@ -1546,7 +1595,7 @@ local function resultTiles(host, app, kind, q, r, palette)
   end
   -- vos temps d'abord (demande de Vincent du 22/10/2026) ; les temps simulés au survol
   local stats = realLaps(app, q.discovery and q.discovery.family, q.conditions and q.conditions.bucket or 'sec')
-  local mine = realTime(stats, kind)
+  local mine, comparable = realTime(stats, kind), Memory.sessionTime(stats, kind)
   local simulated = 'Temps simulés par le modèle (calé sur vos tours) : ' .. summary
   tiles(host, app.ui, {
     { label = kind == 'race' and 'Votre tour moyen' or 'Votre meilleur tour', value = mine and M.lapTime(mine) or '—',
@@ -1554,10 +1603,10 @@ local function resultTiles(host, app, kind, q, r, palette)
       tip = (mine and ('Avec le setup actuel : ' .. realText(stats, kind) .. '.')
         or (kind == 'race' and 'Roulez un tour de course avec ce setup.' or 'Roulez un tour propre avec ce setup.'))
         .. '\n' .. simulated },
-    { label = 'Objectif estimé', value = mine and M.lapTime(mine - gain) or '—', color = palette.available,
+    { label = 'Objectif estimé', value = comparable and M.lapTime(comparable - gain) or '—', color = palette.available,
       tip = 'Votre temps moins le gain prévu.\n' .. simulated },
     { label = (kind == 'race' and 'Gain par tour · ' or 'Gain · ') .. pct, value = gainText(gain), tip = summary,
-      color = palette[gain > 0 and 'available' or 'na'] },
+      color = palette[gain >= K.lapTimeEps and 'available' or 'na'] },
     { label = 'Modèle', value = r.calibrated and 'calibré' or 'non calibré', color = palette[r.calibrated and 'available' or 'pending'],
       tip = r.calibrated and 'Modèle calibré.' or 'Confiance basse : modèle non calibré (§9). Gains indicatifs, à vérifier en piste.' },
   }, palette)
@@ -1597,6 +1646,14 @@ function M.resultNotes(kind, bucket, r, conditions)
   if not r.calibrated then
     add('Confiance basse : modèle non calibré (§9). Gains indicatifs, à vérifier en piste.', 'pending', true, 'calibration')
   end
+  if r.ers and r.ers.uncertain then
+    local e = r.ers.proposed.converged == false and r.ers.proposed or r.ers.current
+    add(L.f('ERS instable après %s tours. Écart de charge de %s kJ. Gain incertain.',
+      tostring(e.lapsReplayed or '?'), Util.fmt(e.drift, 1)), 'pending', nil, 'ers')
+  end
+  if r.race and r.race.rules and r.race.rules.problem then
+    add(r.race.rules.problem, 'unavailable')
+  end
   if r.minHeightWarning then add(r.minHeightWarning, 'unavailable') end
   -- audit R04 : pressions gauche et droite différentes sur un essieu, simulées à leur moyenne
   for _, s in ipairs(r.pressureSplit or {}) do
@@ -1608,6 +1665,11 @@ function M.resultNotes(kind, bucket, r, conditions)
   end
   -- carburant (audit R02 du 21/12/2026) : relais impossible, réserve réduite, réservoir trop petit, consommation bornée
   local race = kind == 'race' and r.race or nil
+  local from = race and race.fuelFrom or r.fuel and r.fuel.from
+  local to = race and race.fuelStart or r.fuel and r.fuel.liters
+  if Util.isFinite(from) and Util.isFinite(to) and math.abs(from - to) > 1e-6 then
+    add(L.f('Carburant · %s L › %s L', Util.fmt(from, 1), Util.fmt(to, 1)), 'accent', nil, 'fuel')
+  end
   if race and race.fuelNote then
     add('Carburant : ' .. race.fuelNote, race.fuelState == 'impossible' and 'unavailable' or 'pending', nil, 'fuel')
   elseif kind == 'quali' and r.fuel and r.fuel.note then
@@ -1636,7 +1698,7 @@ end
 local function coverageLine(host, q, palette)
   local space = q.discovery and q.discovery.space
   if space == nil then return end
-  local rows = SetupSpace.statusRows(space)
+  local rows = SetupSpace.summary(space).rows
   local optimized, later, kept = 0, {}, {}
   for _, row in ipairs(rows) do
     if row.status == 'optimisé' then
@@ -1716,7 +1778,7 @@ local function memoryCard(host, app, intents, kind, palette)
   local list = {}
   for _, g in ipairs(Config.memoryGroups) do
     if g.kind == kind then
-      for _, bucket in ipairs({ 'sec', 'pluie' }) do
+      for _, bucket in ipairs(BUCKETS) do
         local m = app.memory and app.memory[g.key .. '|' .. bucket]
         if m then
           list[#list + 1] = { key = g.key .. '|' .. bucket, id = g.key .. '_' .. bucket, label = g.label, bucket = bucket, m = m }
@@ -1786,22 +1848,37 @@ local function nameRow(host, app, intents, kind, palette)
   if app.filesNote then small(host, app.filesNote, palette.muted) end
 end
 
--- Nombre de tours de la course de la séance (indication), ou nil : le même calcul que le réglage (course au temps estimée,
--- séance en cours seulement ; relecture du 16/11/2026, deux calculs différents).
+M.RACE_LAPS_TIP = 'Nombre de tours de la course à préparer (carburant, usure, relais). Ctrl + clic pour saisir une valeur au clavier.'
+
+-- Course en cours puis, aux essais et en qualification, première course prévue du week-end.
 local function sessionRaceLaps(app)
-  local n = app.sessionRaceLaps and app.sessionRaceLaps(app.discovery) or nil
+  local d = app.discovery
+  if not d or not app.sessionRaceLaps then return nil end
+  local n = app.sessionRaceLaps(d)
   if n then return n end
-  -- aux essais et en qualification : la course prévue du week-end
-  local s = app.discovery and app.discovery.session
-  for _, one in ipairs(s and s.sessions or {}) do
-    if one.type == 3 and Util.isFinite(one.laps) and one.laps > 0 then return math.floor(one.laps) end
+  for _, one in ipairs(d.session and d.session.sessions or {}) do
+    n = app.sessionRaceLaps(d, one)
+    if n then return n end
   end
   return nil
+end
+
+function M.raceLapsInfo(app)
+  local hint = sessionRaceLaps(app)
+  if app.raceLapsStored and app.raceLapsStored() then
+    if hint and hint ~= app.raceLaps then return L.f('Tours prévus · %s    Choix enregistré · %s', hint, app.raceLaps) end
+    return hint and L.f('prévu par la séance : %s tours · gardé pour ce circuit', hint) or L.t('gardé pour ce circuit')
+  end
+  if hint then return L.f('Course prévue dans la séance : %s tours.', hint) end
+  return L.t(app.raceLaps and 'pour cette séance.' or 'à saisir')
 end
 
 -- Avant le setup de course (décision de Vincent du 26/10/2026 : « il faut attendre d'avoir fait un setup de
 -- qualification avant » ; « l'utilisateur devra saisir le nombre de tours ») : les trois conditions, chacune avec ce
 -- qui la remplit.
+M.RACE_REQUIREMENT = 'La course part d\'un setup de qualification SetupLab validé (au moins une v1). Vos tours avec lui '
+  .. 'donnent votre rythme.'
+
 local function racePanel(host, app, intents, palette)
   if not (app.raceBlocker and app.raceReference) then return end
   local why, action = app.raceBlocker()
@@ -1827,7 +1904,10 @@ local function racePanel(host, app, intents, palette)
       colored(host, 'Séance de course : le setup de course part du setup qui est dans la voiture (ou de la qualification de '
         .. 'votre choix, avant le départ) et vos tours de course, trafic compris, donnent le rythme.', palette.available)
     end
-    if not rr and app.raceChoices and not running then
+    local waiting = app.raceWaiting and app.raceWaiting()
+    if waiting and not rr and not running then
+      colored(host, waiting, palette.pending)
+    elseif not rr and app.raceChoices and not running then
       local choices = app.raceChoices()
       local any = false
       for _, c in ipairs(choices) do any = any or c.loadable or c.inCar end
@@ -1865,7 +1945,7 @@ local function racePanel(host, app, intents, palette)
         palette[ref and 'available' or 'pending'])
       colored(host, '2. Dans la voiture : ' .. (mounted and 'oui' or 'non'), palette[mounted and 'available' or 'pending'])
     end
-    if not mounted and app.qualiFiles then
+    if not waiting and not mounted and app.qualiFiles then
       -- vos setups de qualification du dossier : à charger depuis le menu de setup d'AC
       local names = {}
       for _, f in ipairs(app.qualiFiles()) do names[#names + 1] = f.file end
@@ -1874,7 +1954,7 @@ local function racePanel(host, app, intents, palette)
           .. 'choix depuis le menu de setup d\'AC : SetupLab le reconnaît et la course part de lui.', palette.text)
       end
     end
-    if m and action == 'load' then
+    if not waiting and m and action == 'load' then
       if actionButton(host, app.ui, palette, 'Charger le setup de qualification validé', 'go', true) then intents.raceRefLoad = true end
       tip(host, LOAD_TIP)
       loadFollow(host, app, intents, 'quali', palette, 'memory')
@@ -1888,11 +1968,9 @@ local function racePanel(host, app, intents, palette)
         local n = math.floor((tonumber(value) or 0) + 0.5)
         if n >= 1 and n ~= laps then intents.raceLaps = n end
       end
-      tip(host, 'Nombre de tours de la course à préparer (carburant, usure, relais), gardé pour cette voiture sur ce circuit. '
-        .. 'Ctrl + clic pour saisir une valeur au clavier.')
+      tip(host, M.RACE_LAPS_TIP)
     end
-    local hint = sessionRaceLaps(app)
-    if hint then small(host, 'Course prévue dans la séance : ' .. hint .. ' tours.', palette.muted) end
+    small(host, M.raceLapsInfo(app), palette.muted)
     -- menu d'arrêt réglé au dernier chargement du setup de course par SetupLab
     local pit = app.pitStrategy
     if pit and pit.note then small(host, pit.note, palette[pit.ok and 'available' or 'pending']) end
@@ -1911,9 +1989,7 @@ local function kindSection(host, app, intents, kind, palette)
     if app.raceBlocker then _, action = app.raceBlocker() end
     if action == 'qualif' then
       -- rien d'autre tant qu'aucune qualification n'est validée : le setup de course part d'elle
-      wrapped(host, 'Le setup de course se fait après un setup de qualification de SetupLab (au moins une v1, validée ou à '
-        .. 'l\'essai) : onglet QUALIF.',
-        palette.pending)
+      wrapped(host, M.RACE_REQUIREMENT, palette.pending)
       if host.ui.skin and actionButton(host, app.ui, palette, 'Aller à l\'onglet QUALIF###goto_quali', 'primary', false) then
         app.ui.tab = 'Tour rapide'
       end
@@ -1925,7 +2001,7 @@ local function kindSection(host, app, intents, kind, palette)
   pinsLine(host, app, intents, kind, palette)
   computeArea(host, app, intents, kind, palette)
   nameRow(host, app, intents, kind, palette)
-  local r = q and q.state == 'done' and q.result or nil
+  local r = M.resultFor(q)
   if r == nil then
     -- dernier setup enregistré : rappelé (§13), et chargeable quand le résultat n'est plus affiché
     local last = app.lastSaved and app.lastSaved[kind]
@@ -1943,16 +2019,20 @@ local function kindSection(host, app, intents, kind, palette)
       local model = M.modelState(app)
       local fam = (app.inCarFamily and app.inCarFamily()) or d.family
       local mine = realTime(realLaps(app, fam, app.wet and app.wet.state or 'sec'), kind)
-      tiles(host, app.ui, {
-        { label = 'Votre meilleur tour', value = mine and M.lapTime(mine) or '—', color = mine and palette.best or nil,
-          tip = (mine and 'Votre meilleur tour de la séance avec le setup actuel (chrono d\'AC).'
-            or 'Roulez un tour propre avec ce setup.')
-            .. '\nTour simulé avec le setup actuel : ' .. M.lapTime(sim.time) .. ' ; vitesse maxi '
-            .. Util.fmt(sim.vMax * 3.6, 0) .. ' km/h' },
-        { label = 'Vitesse maxi', value = Util.fmt(sim.vMax * 3.6, 0) .. ' km/h' },
-        { label = 'Modèle', value = model == 'non calibré (calibration disponible)' and 'calibration prête' or model,
-          color = palette[model == 'calibré' and 'available' or 'pending'], tip = 'Modèle ' .. model .. '.' },
-      }, palette)
+      local speed = Util.fmt(sim.vMax * 3.6, 0) .. ' km/h'
+      local current = app.ui.currentTiles
+      if not current then
+        current = { { label = 'Votre meilleur tour' }, { label = 'Vitesse maxi' }, { label = 'Modèle' } }
+        app.ui.currentTiles = current
+      end
+      current[1].value, current[1].color = mine and M.lapTime(mine) or '—', mine and palette.best or nil
+      current[1].tip = (mine and 'Votre meilleur tour de la séance avec le setup actuel (chrono d\'AC).'
+        or 'Roulez un tour propre avec ce setup.')
+        .. '\nTour simulé avec le setup actuel : ' .. M.lapTime(sim.time) .. ' ; vitesse maxi ' .. speed
+      current[2].value = speed
+      current[3].value = model == 'non calibré (calibration disponible)' and 'calibration prête' or model
+      current[3].color, current[3].tip = palette[model == 'calibré' and 'available' or 'pending'], 'Modèle ' .. model .. '.'
+      tiles(host, app.ui, current, palette)
       if sim.profile then
         section(host, 'Vitesse simulée', 'quali_current_plot', true, function()
           plotProfiles(host, app.ui, { { profile = sim.profile, color = palette.pending } }, palette)
@@ -2030,7 +2110,7 @@ local function measureSection(host, app, intents, palette)
     wrapped(host, 'Dernier tour : ' .. M.lapTime(last.time) .. ' — rejeté : ' .. tostring(last.reason), palette.pending)
   end
   for signature, known in pairs(app.knownSetups or {}) do
-    for _, state in ipairs({ 'sec', 'pluie' }) do
+    for _, state in ipairs(BUCKETS) do
       local best = bestLap(app, signature, state)
       if best then
         local line = 'Meilleur tour, ' .. tostring(known.label) .. (state == 'pluie' and ', piste mouillée' or '') .. ' : '
@@ -2043,7 +2123,7 @@ local function measureSection(host, app, intents, palette)
   -- validation du setup proposé (§14.1) : gain prévu contre gain mesuré, le prévu étant simulé dans les
   -- conditions mesurées de chaque tour (carburant, pneus, piste) par la dernière calibration ; sinon
   -- l'effet de la charge de carburant se confondrait avec celui du setup
-  for _, kind in ipairs({ 'quali', 'race' }) do
+  for _, kind in ipairs(KINDS) do
     local originSignature = app.proposalOrigins and app.proposalOrigins[kind]
     local origin = originSignature and app.knownSetups[originSignature]
     local signature = app.proposals and app.proposals[kind]
@@ -2111,6 +2191,14 @@ end
 -- Onglet Réglages (§10.3, §11)
 -- ---------------------------------------------------------------------------
 
+-- Tampon d'affichage indépendant des données de la découverte et des simulations.
+function M.currentWeather(app)
+  local d, c = app.discovery, app.context
+  if c and not c.ok then return nil end
+  app.ui.weather = Conditions.weather(d and d.conditions, c, app.ui.weather)
+  return app.ui.weather
+end
+
 -- Statut de chaque réglage du setup (§10.3) : optimisé ou conservé, la raison au survol.
 -- Ce que SetupLab prend en compte (demande de Vincent du 26/10/2026 : « la météo, les conditions de température, la
 -- piste, le grip de la piste, le nombre de virages serrés, courts, longs… ») : conditions, profil du circuit, réglages
@@ -2119,7 +2207,7 @@ local function inputsSection(host, app, palette)
   local d = app.discovery
   if not d then return end
   section(host, 'Ce que SetupLab prend en compte', 'inputs', true, function()
-    local c = d.conditions or {}
+    local c = M.currentWeather(app) or {}
     local wet = app.wet and app.wet.state == 'pluie'
     small(host, 'Météo et piste : air ' .. Util.fmt(c.airTemp, 0) .. ' °C, piste ' .. Util.fmt(c.roadTemp, 0) .. ' °C, grip '
       .. Util.fmt((c.roadGrip or 1) * 100, 0) .. ' %, ' .. (wet and ('piste mouillée (eau ' .. Util.fmt((app.wet.water or 0)
@@ -2143,16 +2231,9 @@ local function inputsSection(host, app, palette)
       end
     end
     if d.space then
-      if d.uiCounts == nil then
-        local rows = SetupSpace.statusRows(d.space)
-        local optimized = 0
-        for _, row in ipairs(rows) do
-          if row.status == 'optimisé' then optimized = optimized + 1 end
-        end
-        d.uiCounts = { optimized = optimized, kept = #rows - optimized }
-      end
-      small(host, 'Voiture : ' .. d.uiCounts.optimized .. ' réglages optimisés, ' .. d.uiCounts.kept .. ' conservés (raison de '
-        .. 'chacun ci-dessous).', palette.text)
+      local s = SetupSpace.summary(d.space)
+      small(host, 'Voiture : ' .. s.optimized .. ' réglages optimisés, ' .. (#s.rows - s.optimized)
+        .. ' conservés (raison de chacun ci-dessous).', palette.text)
     end
     small(host, 'Votre pilotage : modèle ' .. M.modelState(app) .. ' (calé sur vos tours valides).', palette.text)
   end)
@@ -2161,11 +2242,8 @@ end
 local function settingsSection(host, app, palette)
   local d = app.discovery
   if not (d and d.space) then return end
-  local rows = SetupSpace.statusRows(d.space)
-  local optimized = 0
-  for _, row in ipairs(rows) do
-    if row.status == 'optimisé' then optimized = optimized + 1 end
-  end
+  local summary = SetupSpace.summary(d.space)
+  local rows, optimized = summary.rows, summary.optimized
   section(host, 'Réglages du setup : ' .. optimized .. ' optimisés, ' .. (#rows - optimized) .. ' conservés', 'setup_status', false,
     function()
       local list = { { head(palette, 'Réglage', 'Survoler un réglage : la raison de son statut.'), head(palette, 'Sec'),
@@ -2235,21 +2313,27 @@ local PROPOSAL_KEYS = { 'refineInstantFirst', 'refineMinLaps', 'refineMinMinutes
 local PROPOSAL = {}
 for _, key in ipairs(PROPOSAL_KEYS) do PROPOSAL[key] = true end
 
-local function settingsEditor(host, app, intents, palette)
-  colored(host, 'Langue', palette.text)
-  languageButtons(host, app, intents, palette, false)
-  section(host, 'Quand SetupLab propose un setup', 'proposal_settings', true, function()
-    for _, key in ipairs(PROPOSAL_KEYS) do settingWidget(host, app, intents, key) end
-  end)
-  section(host, 'Réglages de l\'app (conservés d\'une séance à l\'autre)', 'app_settings', true, function()
+local function settingsEditor(host, app, view, palette)
+  local function proposalSettings()
+    for _, key in ipairs(PROPOSAL_KEYS) do settingWidget(host, app, view.intents, key) end
+  end
+  local function appSettings()
     for _, key in ipairs(M.EDITABLE) do
       -- AdvancedIA : réglage affiché seulement s'il est installé (sinon SetupLab reste telle quelle)
       if key ~= 'language' and key ~= 'overlayPlaced' and not PROPOSAL[key]
         and (key ~= 'companionUse' or M.companionShown(app)) then
-        settingWidget(host, app, intents, key)
+        settingWidget(host, app, view.intents, key)
       end
     end
-  end)
+  end
+  return function()
+    colored(host, 'Langue', palette.text)
+    languageButtons(host, app, view.intents, palette, false)
+    section(host, 'Quand SetupLab propose un setup', 'proposal_settings', true, proposalSettings)
+    section(host, 'Réglages de l\'app (conservés d\'une séance à l\'autre)', 'app_settings', true, appSettings)
+    inputsSection(host, app, palette)
+    settingsSection(host, app, palette)
+  end
 end
 
 -- ---------------------------------------------------------------------------
@@ -2298,6 +2382,7 @@ function M.autoLine(app)
     for _, e in ipairs(r.history) do
       if e.version and e.version == r.version and e.status == nil then pending = e end
     end
+    if pending and pending.selectionNote then return pending.selectionNote, 'pending' end
     if pending and (raceRun(app) or (raceIn(app) and pending.ready == false)) then
       return 'Actif : v' .. pending.version .. ' en préparation (' .. where .. ', ' .. raceLapsLine(app, pending)
         .. ') — proposée à l\'arrivée.', 'pending'
@@ -2316,7 +2401,8 @@ function M.autoLine(app)
     end
     local saved = app.saved and app.saved[kind]
     for _, e in ipairs(r.history) do
-      if e.version and e.status == 'validée' and r.driven ~= e.version and saved and saved.signature == e.signature then
+      if e.version and e.status == 'validée' and r.driven ~= e.version and saved
+        and saved.signature == e.signature and saved.text == e.text then
         if raceRun(app) then
           return 'Actif : v' .. e.version .. ' validée (' .. where .. ') — pour votre prochaine course.', 'accent'
         end
@@ -2345,10 +2431,16 @@ end
 
 -- En-tête sans le thème (contrôles ImGui) : SETUPLAB, version, langue, SetupLab actif ;
 -- voiture, circuit et séance ; état de l'affinage ; état des données et des calculs.
+local COMPUTE_STATES = { running = 'en cours', done = 'terminé', failed = 'en échec', cancelled = 'annulé' }
+local function stateOf(q)
+  if q == nil then return 'non lancé' end
+  return COMPUTE_STATES[q.state] or q.state
+end
+
 local function header(host, app, intents, palette)
   local ui = host.ui
   local d = app.discovery
-  withFont(host, 'Title', function() colored(host, 'SETUPLAB', palette.text) end)
+  withFont(host, 'Title', colored, host, 'SETUPLAB', palette.text)
   tip(host, Config.appName .. ' ' .. Config.version .. ' — jalon ' .. Config.milestone
     .. (d and d.car and ('\nVoiture : ' .. tostring(d.car.id)) or '')
     .. (d and d.trackFiles and ('\nCircuit : ' .. tostring(d.trackFiles.fullId)) or ''))
@@ -2391,10 +2483,6 @@ local function header(host, app, intents, palette)
   if d then
     local source = (d.carBase and d.carBaseMissing and #d.carBaseMissing == 0) and 'fichiers de la voiture'
       or (app.measureOnly and 'mesure uniquement (§9.4)' or 'données incomplètes')
-    local function stateOf(q)
-      if q == nil then return 'non lancé' end
-      return ({ running = 'en cours', done = 'terminé', failed = 'en échec', cancelled = 'annulé' })[q.state] or q.state
-    end
     small(host, 'Données : ' .. source .. ' ; modèle ' .. M.modelState(app) .. ' ; tour rapide ' .. stateOf(app.quali)
       .. ', course ' .. stateOf(app.race), palette.muted)
   end
@@ -2425,6 +2513,7 @@ function M.stepModel(app, selected)
     if e.version and e.status == 'validée' and e.trialInCar then keptInCar = e end
     if e.version and e.status == 'écartée' and r.driven == e.version then rejectedInCar = e end
     if e.version and e.status == 'validée' and app.saved and app.saved[kind] and app.saved[kind].signature == e.signature
+        and app.saved[kind].text == e.text
         and r.driven ~= e.version then validated = e end
   end
   local raceWhy, raceAction = nil, nil
@@ -2467,8 +2556,7 @@ function M.stepModel(app, selected)
     -- course : elle part de la qualification validée (pas de départ à choisir)
     title, text, color = 'Course · avant le calcul', 'À faire : ' .. raceWhy .. '.', 'pending'
     if raceAction == 'qualif' then
-      text = text .. ' Le setup de course se fait après un setup de qualification de SetupLab (au moins une v1, validée ou à '
-        .. 'l\'essai).'
+      text = M.RACE_REQUIREMENT
       actions[1] = { label = 'Affiner le tour rapide###step_quali', intent = { refineStart = 'quali' }, style = 'primary',
         tab = 'Tour rapide', tip = 'Lance l\'affinage du setup de tour rapide (onglet QUALIF), même en séance de course.' }
     else
@@ -2497,7 +2585,8 @@ function M.stepModel(app, selected)
         .. 'ne la reprend comme référence que si vous la choisissez.'
       local intent = { start = { kind = kind, mode = 'reference', adopt = true } }
       if memory.locked then intent.memoryLock = { key = memoryKey, locked = false } end
-      actions[#actions + 1] = { label = 'Reprendre ma référence telle qu\'elle est###start_reference', intent = intent,
+      local label = memory.locked and 'Déverrouiller et reprendre ce fichier' or 'Reprendre ma référence telle qu\'elle est'
+      actions[#actions + 1] = { label = label .. '###start_reference', intent = intent,
         style = 'primary', tip = 'Votre référence ' .. tostring(memory.file) .. ', modifiée depuis sa validation : gardée '
           .. 'comme référence avec ses réglages actuels, chargée au stand, puis affinée.' }
     end
@@ -2551,6 +2640,9 @@ function M.stepModel(app, selected)
     actions[2] = { label = 'Figer ' .. v .. ' (cadenas)###step_lock', intent = { refineChoice = { version = r.choice,
       lock = true } }, tip = 'Verrouille ' .. v .. ' : gardée en mémoire pour ce circuit, proposée à chaque visite ; '
       .. 'l\'affinage s\'arrête. Déverrouillable (onglet Mémoire).' }
+  elseif (trial or pending) and (trial or pending).selectionNote then
+    local e = trial or pending
+    step, title, text, color = 3, 'v' .. e.version .. ' · ' .. L.t('Réglages proposés'), e.selectionNote, 'pending'
   elseif trial then
     local v = 'v' .. trial.version
     local f = versionLaps(app, trial)
@@ -2659,7 +2751,7 @@ local function stepCard(host, app, intents, palette, selected)
   local title, text, color, actions, kind, start = model.title, model.text, palette[model.color], model.actions, model.kind,
     model.start
   card(host, app.ui, color, function()
-    withFont(host, 'Title', function() colored(host, title, color) end)
+    withFont(host, 'Title', colored, host, title, color)
     -- Racing 26 : barre d'étapes (4 segments inclinés) ; validée ou figée : les 4 en vert
     local n, done = model.step, model.done
     local S = host.ui.skin
@@ -2744,9 +2836,7 @@ end
 local function memorySection(host, app, intents, palette)
   small(host, 'Setups validés ou figés pour cette voiture sur ce circuit (disposition comprise), par séance et état de piste ; '
     .. 'proposés à chaque visite.', palette.muted)
-  local any = false
-  for _, m in pairs(app.memory or {}) do any = any or m ~= nil end
-  if not any then
+  if not app.memory or not next(app.memory) then
     small(host, 'Aucun setup validé pour l\'instant sur ce circuit.', palette.muted)
     return
   end
@@ -2768,8 +2858,7 @@ local HELP = {
     '2. Rouler : après le nombre de tours propres choisi (onglet RÉGLAGES, 0 pour tout de suite ; ou premier setup tout de '
       .. 'suite, d\'après la voiture et la piste), SetupLab propose une version. En piste, il annonce '
       .. 'qu\'il a le minimum d\'informations et continue d\'analyser vos tours ; elle est prête à votre retour au stand.',
-    '3. Essayer : « Essayer vN » met la version dans la voiture, en un clic, au stand ; son fichier d\'essai part à la '
-      .. 'Corbeille. Roulez avec. « Recommencer » remet le setup d\'avant.',
+    '3. Au stand, « Essayer vN » charge la sélection. Roulez avec elle. Pour revenir au setup précédent, utilisez « Recommencer ».',
     '4. Valider : « Valider vN » la garde telle quelle ; « Modifier… » pour refuser un réglage précis (par exemple l\'aileron '
       .. 'arrière) et garder le reste, la version gardée allant dans la voiture. Elle devient votre référence pour ce circuit. '
       .. 'SetupLab demande ensuite, à chaque fois : continuer l\'affinage (à partir d\'elle) ou la figer.',
@@ -2787,11 +2876,7 @@ local HELP = {
     'La fenêtre « SetupLab Overlay » (barre d\'apps de CSP) montre en roulant si le setup en piste est mieux ou moins bien que '
       .. 'celui d\'avant, sur vos tours, et les réglages changés avec leur gain prévu.',
   } },
-  { 'Fichiers', {
-    'Noms clairs : SetupLab_Qualif_v1.ini, SetupLab_Course_Pluie_v3.ini… ; votre meilleur tour s\'ajoute au nom d\'une version '
-      .. 'de qualification. Les fichiers d\'essai, les versions non gardées et les copies inutiles partent à la Corbeille, '
-      .. 'voiture arrêtée. Vos propres fichiers ne sont jamais touchés.',
-  } },
+  { 'Fichiers', { Config.cleanupHelp } },
   { 'Mise à jour', {
     'Une fois par lancement d\'AC, SetupLab regarde sur GitHub si une version plus récente est publiée (réglage dans '
       .. 'l\'onglet RÉGLAGES). Si oui, « Mettre à jour », en haut de la fenêtre, l\'installe en un clic (au stand, voiture '
@@ -2804,14 +2889,16 @@ local HELP = {
       .. 'anglais. Problèmes et idées : https://github.com/VincentChevalier44/SetupLab/issues',
   } },
 }
-local function helpSection(host, palette, intents)
+local function helpSection(host, palette, view)
+  local blocks = {}
   for i, block in ipairs(HELP) do
-    section(host, block[1], 'help_' .. i, i <= 2, function()
+    blocks[i] = { title = block[1], id = 'help_' .. i, draw = function()
       for _, text in ipairs(block[2]) do wrapped(host, text, palette.text) end
-    end)
+    end }
   end
   -- section « WHK Racing » (2.0.5), même contenu que la page du thème (src/dash.lua)
-  section(host, 'WHK RACING', 'help_whk', false, function()
+  local function whk()
+    local intents = view.intents
     wrapped(host, 'Conçu par un pilote virtuel, pour les pilotes virtuels.', palette.muted)
     wrapped(host, 'Nos applications gratuites vous plaisent ?', palette.text)
     wrapped(host, 'Toutes les applications WHK Racing sont gratuites et le resteront. Aidez-nous à continuer de les '
@@ -2830,13 +2917,19 @@ local function helpSection(host, palette, intents)
         small(host, a.name, palette.muted)
       end
     end
-  end)
+  end
+  return function()
+    for i, block in ipairs(blocks) do section(host, block.title, block.id, i <= 2, block.draw) end
+    section(host, 'WHK RACING', 'help_whk', false, whk)
+  end
 end
 
 -- Barre de message (Racing 26) : fond cyan sombre, filet cyan de 3 px à gauche, à la hauteur de l'image précédente ;
 -- sans le thème, le message en couleur d'accent.
 local function messageBar(host, app, palette)
   local message = app.ui.message
+  local note = app.storeNotice and app.storeNotice(app.store)
+  if note and not (message or ''):find(note, 1, true) then wrapped(host, note, palette.pending) end
   if not message then return end
   local ui, S = host.ui, host.ui.skin
   if not S then
@@ -2876,15 +2969,12 @@ local function updateLine(host, app, intents, palette)
     wrapped(host, 'Mise à jour disponible : ' .. tostring(u.info.version) .. ' (installée : ' .. tostring(Config.version)
       .. ')', palette.available)
     if actionButton(host, app.ui, palette, 'Mettre à jour###update_apply', 'go', false) then intents.updateApply = true end
-    tip(host, 'Au stand, voiture arrêtée : télécharge l\'archive de la version ' .. tostring(u.info.version) .. ' sur GitHub, '
-      .. 'vérifie sa taille et son '
-      .. 'empreinte SHA-256, puis remplace les fichiers de l\'app (les fichiers d\'avant sont remis en cas d\'échec). CSP '
-      .. 'recharge alors SetupLab, qui revient en veille ; vos réglages, votre mémoire et vos setups sont gardés.')
+    tip(host, Config.updateHelp)
   elseif u.state == 'downloading' or u.state == 'extracting' then
     colored(host, 'Mise à jour en cours : ' .. (u.state == 'downloading' and 'téléchargement' or 'installation') .. '…',
       palette.pending)
   elseif u.state == 'done' then
-    colored(host, 'Mise à jour installée : CSP recharge SetupLab.', palette.available)
+    colored(host, u.restartHint or 'Mise à jour installée : CSP recharge SetupLab.', u.restartHint and palette.pending or palette.available)
   elseif u.state == 'failed' then
     wrapped(host, 'Mise à jour impossible : ' .. tostring(u.why) .. '.', palette[u.mixed and 'unavailable' or 'pending'])
     if u.info and not u.wrote and actionButton(host, app.ui, palette, 'Réessayer###update_apply', 'go', false) then
@@ -2897,64 +2987,79 @@ local function updateLine(host, app, intents, palette)
   end
 end
 
-function M.main(host, app, intents)
-  host = hostFor(host, app)
-  local ui = host.ui
-  local palette = colors(app.ui, host)
-  local pushed = pushTheme(host, app.ui, palette)
-  app.ui.cardIndex = 0
+-- Conserver les fonctions des onglets tant que l'hôte et le thème sont les mêmes.
+-- Seule la destination des clics appartient à l'image en cours.
+local function mainTabs(host, app, palette)
+  local view = { host = host, palette = palette }
   -- onglets (décision de Vincent du 26/10/2026 : onglets propres, l'onglet actif en couleur) ; identifiants français
   -- stables, libellés traduits
   local tabs = {
-    { 'QUALIF###Tour rapide', function() kindSection(host, app, intents, 'quali', palette) end },
-    { 'COURSE###Course', function() kindSection(host, app, intents, 'race', palette) end },
-    { 'MÉMOIRE###Mémoire', function() memorySection(host, app, intents, palette) end },
-    { 'MESURE###Mesure', function() measureSection(host, app, intents, palette) end },
-    { 'RÉGLAGES###Réglages', function()
-      settingsEditor(host, app, intents, palette)
-      inputsSection(host, app, palette)
-      settingsSection(host, app, palette)
-    end },
-    { 'DIAGNOSTIC###Capacités', function() M.capsSection(host, app, intents, palette) end },
-    { 'AIDE###Aide', function() helpSection(host, palette, intents) end },
+    { 'QUALIF###Tour rapide', function() kindSection(host, app, view.intents, 'quali', palette) end },
+    { 'COURSE###Course', function() kindSection(host, app, view.intents, 'race', palette) end },
+    { 'MÉMOIRE###Mémoire', function() memorySection(host, app, view.intents, palette) end },
+    { 'MESURE###Mesure', function() measureSection(host, app, view.intents, palette) end },
+    { 'RÉGLAGES###Réglages', settingsEditor(host, app, view, palette) },
+    { 'DIAGNOSTIC###Capacités', function() M.capsSection(host, app, view.intents, palette) end },
+    { 'AIDE###Aide', helpSection(host, palette, view) },
   }
-  local ok, err = pcall(function()
-    -- thème Racing 26 : pages de la maquette (src/dash.lua) ; contenu ImGui pour les onglets pas encore refaits
-    if ui.skin and Dash.main(host, app, intents, M, tabs) then return end
-    local okC0, origin0 = Util.call(ui.getCursor)
-    local okS0, size0 = Util.call(ui.windowSize)
-    local a0, b0 = vec(host, app.ui, 'bgA'), vec(host, app.ui, 'bgB')
-    if okC0 and origin0 and okS0 and size0 and a0 and b0 and Util.isFinite(size0.x) and Util.isFinite(size0.y) then
-      a0.x, a0.y = origin0.x, origin0.y
-      b0.x, b0.y = origin0.x + size0.x, origin0.y + size0.y
-      Util.call(ui.drawRectFilled, a0, b0, palette.bg, 0)
+  for _, tab in ipairs(tabs) do
+    local id = select(2, Skin.split(tab[1]))
+    tab.draw = function()
+      tabUnderline(host, app.ui, palette)
+      stepCard(host, app, view.intents, palette, id)
+      tab[2]()
     end
-    header(host, app, intents, palette)
-    updateLine(host, app, intents, palette)
-    local tabBar = ui.tabBar and ui.tabItem
-    -- avec onglets : la carte d'étape dans l'onglet de son genre seulement (dessinée dans l'onglet affiché)
-    if not tabBar then stepCard(host, app, intents, palette) end
-    messageBar(host, app, palette)
-    -- sans ui.tabBar, sections les unes sous les autres (une erreur dans un onglet n'est pas rattrapée ici : la colle
-    -- la compte, sans redessiner les sections en double)
-    if tabBar then
-      ui.tabBar('setuplab_tabs', function()
-        for _, tab in ipairs(tabs) do
-          ui.tabItem(tab[1], function()
-            tabUnderline(host, app.ui, palette)
-            stepCard(host, app, intents, palette, select(2, Skin.split(tab[1])))
-            tab[2]()
-          end)
-        end
-      end)
-    else
-      for _, tab in ipairs(tabs) do
-        tab[2]()
-        ui.separator()
-      end
+  end
+  view.draw = function()
+    for _, tab in ipairs(tabs) do host.ui.tabItem(tab[1], tab.draw) end
+  end
+  view.tabs = tabs
+  return view
+end
+
+local function drawMain(host, app, intents, palette, view)
+  local ui, tabs = host.ui, view.tabs
+  -- thème Racing 26 : pages de la maquette (src/dash.lua) ; contenu ImGui pour les onglets pas encore refaits
+  if ui.skin and Dash.main(host, app, intents, M, tabs) then return end
+  local okC0, origin0 = Util.call(ui.getCursor)
+  local okS0, size0 = Util.call(ui.windowSize)
+  local a0, b0 = vec(host, app.ui, 'bgA'), vec(host, app.ui, 'bgB')
+  if okC0 and origin0 and okS0 and size0 and a0 and b0 and Util.isFinite(size0.x) and Util.isFinite(size0.y) then
+    a0.x, a0.y = origin0.x, origin0.y
+    b0.x, b0.y = origin0.x + size0.x, origin0.y + size0.y
+    Util.call(ui.drawRectFilled, a0, b0, palette.bg, 0)
+  end
+  header(host, app, intents, palette)
+  updateLine(host, app, intents, palette)
+  local tabBar = ui.tabBar and ui.tabItem
+  -- avec onglets : la carte d'étape dans l'onglet de son genre seulement (dessinée dans l'onglet affiché)
+  if not tabBar then stepCard(host, app, intents, palette) end
+  messageBar(host, app, palette)
+  -- sans ui.tabBar, sections les unes sous les autres (une erreur dans un onglet n'est pas rattrapée ici : la colle
+  -- la compte, sans redessiner les sections en double)
+  if tabBar then
+    ui.tabBar('setuplab_tabs', view.draw)
+  else
+    for _, tab in ipairs(tabs) do
+      tab[2]()
+      ui.separator()
     end
-  end)
-  if pushed > 0 then ui.popStyleColor(pushed) end
+  end
+end
+
+function M.main(host, app, intents)
+  host = hostFor(host, app)
+  local palette = colors(app.ui, host)
+  local view = app.ui.mainTabs
+  if not view or view.host ~= host or view.palette ~= palette then
+    view = mainTabs(host, app, palette)
+    app.ui.mainTabs = view
+  end
+  local pushed = pushTheme(host, app.ui, palette)
+  app.ui.cardIndex, view.intents = 0, intents
+  local ok, err = pcall(drawMain, host, app, intents, palette, view)
+  view.intents = nil
+  if pushed > 0 then host.ui.popStyleColor(pushed) end
   if not ok then error(err, 0) end
 end
 
@@ -2970,13 +3075,17 @@ function M.capsSection(host, app, intents, palette)
   local ui = host.ui
   local d = app.discovery
   if d and d.caps then
-    local counts = Caps.countByStatus(d.caps)
-    tiles(host, app.ui, {
-      { label = 'Disponibles', value = tostring(counts.available), color = palette.available },
-      { label = 'À confirmer', value = tostring(counts.pending), color = palette.pending },
-      { label = 'Indisponibles', value = tostring(counts.unavailable), color = palette.unavailable },
-      { label = 'Sans objet', value = tostring(counts.na), color = palette.na },
-    }, palette)
+    local counts = d.caps.counts or Caps.countByStatus(d.caps)
+    local list = app.ui.capsTiles
+    if not list then
+      list = { { label = 'Disponibles' }, { label = 'À confirmer' }, { label = 'Indisponibles' }, { label = 'Sans objet' } }
+      app.ui.capsTiles = list
+    end
+    list[1].value, list[1].color = tostring(counts.available), palette.available
+    list[2].value, list[2].color = tostring(counts.pending), palette.pending
+    list[3].value, list[3].color = tostring(counts.unavailable), palette.unavailable
+    list[4].value, list[4].color = tostring(counts.na), palette.na
+    tiles(host, app.ui, list, palette)
     section(host, 'Détail des capacités', 'caps_detail', false, function()
       local rows = {}
       for _, entry in ipairs(d.caps.list) do
@@ -3044,6 +3153,7 @@ local function overlaySetup(app, kind)
       if m.file == loaded.name then driven = { file = m.file, family = m.family, bucket = m.bucket, fromMemory = true } end
     end
   end
+  if pending and pending.selectionNote then pending = nil end
   return driven, pending
 end
 
@@ -3061,7 +3171,7 @@ local function overlayChanges(e)
 end
 
 local function signedGain(gain)
-  return (gain >= 0 and '+' or '-') .. Util.fmt(math.abs(gain), 3)
+  return signedDelta(gain)
 end
 
 -- Flèche (icône de CSP) avant le texte suivant ; sans icône, rien.
@@ -3102,8 +3212,8 @@ function M.overlay(host, app, intents)
     if e.status == 'écartée' then small(host, name .. ' non gardée : charger la référence au stand.', palette.pending) end
     -- verdict sur vos tours (le setup entier)
     local mine, before = versionLaps(app, e), realLaps(app, e.originFamily, e.bucket)
-    local tBefore = realTime(before, kind)
-    tMine = realTime(mine, kind)
+    local tBefore = Memory.sessionTime(before, kind)
+    tMine = Memory.sessionTime(mine, kind)
     local word = kind == 'race' and 'Moyenne ' or 'Meilleur '
     if tMine and tBefore then
       colored(host, word .. M.lapTime(tMine) .. '   avant ' .. M.lapTime(tBefore), palette.text)
@@ -3190,6 +3300,28 @@ function M.overlay(host, app, intents)
   if e and not e.fromMemory then small(host, 'Par réglage : gain prévu par le modèle ; en haut : vos tours.', palette.muted) end
 end
 
+-- Le journal n'évolue qu'à l'ajout d'une ligne. Les deux rendus partagent une copie bornée, par langue.
+function M.debugEntries(app)
+  local log = app.log
+  local old = app.ui.debugEntries
+  if old and old.log == log and old.seq == log.seq and old.lang == L.lang then return old.rows end
+  local rows = {}
+  for i, e in ipairs(Util.logEntries(log)) do
+    local stamp, message = Util.fmt(e.t, 1) .. ' s', L.t(e.text)
+    rows[i] = { stamp = stamp, level = e.level, code = e.code, message = message,
+      line = stamp .. '  ' .. e.level .. '  ' .. e.code .. L.t(' : ') .. message }
+  end
+  app.ui.debugEntries = { log = log, seq = log.seq, lang = L.lang, rows = rows }
+  return rows
+end
+
+function M.frameStats(app)
+  if not app.clock then return '—' end
+  local p95, p99 = Util.framePercentiles(app.perf, app.now)
+  if not p95 then return '—' end
+  return Util.fmt(p95, 2) .. ' · ' .. Util.fmt(p99, 2) .. ' ms'
+end
+
 function M.debug(host, app)
   host = hostFor(host, app)
   local ui = host.ui
@@ -3209,15 +3341,13 @@ function M.debug(host, app)
   ui.text(L.f('Tâches : %s terminées, %s en échec, %s annulées', s.completed, s.failed, s.cancelled))
   ui.text(L.f('Coût de l\'app par frame : dernier %s ms ; moyen %s ms ; max %s ms', Util.fmt(p.lastMs, 3), Util.fmt(p.avgMs, 3),
     Util.fmt(p.maxMs, 3)))
+  ui.text('P95 · P99    ' .. M.frameStats(app))
   ui.text(L.f("Garde de frame : %s tranches sautées ; %s tranches réduites (chute d'images/s) ; erreurs %s", p.guardSkips,
     p.slowFrames, p.errors))
   ui.text(L.f('Journal : %s/%s lignes ; %s répétitions filtrées', app.log.count, app.log.capacity, app.log.dropped))
   ui.separator()
-  local entries = Util.logEntries(app.log)
-  for i = #entries, 1, -1 do
-    local e = entries[i]
-    ui.textWrapped(Util.fmt(e.t, 1) .. ' s  ' .. e.level .. '  ' .. e.code .. L.t(' : ') .. L.t(e.text))
-  end
+  local entries = M.debugEntries(app)
+  for i = #entries, 1, -1 do ui.textWrapped(entries[i].line) end
 end
 
 -- Aides partagées avec les pages Racing 26 (src/dash.lua)

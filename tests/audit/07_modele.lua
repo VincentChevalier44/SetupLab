@@ -81,7 +81,8 @@ end
 tests['MO04 distinguer incertitude sur le gain et signe opposé'] = function()
   local Cal=require('src/calibration')
   local ok,tol=Cal.verdict(0.06,-0.06)
-  return nil,fmt('gain prévu 60 ms, perte mesurée 60 ms, conforme=%s pour une tolérance de %.0f ms',tostring(ok),tol*1000)
+  local text, status = Ui.validationText({ state = 'done', predicted = 0.06, measured = -0.06, conforming = ok, tolerance = tol })
+  return status == 'pending' and text:find('non établi', 1, true) ~= nil and text:find('plus lent', 1, true) ~= nil, text
 end
 tests['MO05 aucun temps attribué à un sous-ensemble jamais roulé'] = function()
   local h,a,r,e=v1()
@@ -91,6 +92,7 @@ tests['MO05 aucun temps attribué à un sous-ensemble jamais roulé'] = function
   Recorder.keepFamily(a.recorder.laps,{family=origine,bucket='sec',time=93.4,acValid=true,valid=true})
   a.handleIntents({effect={version=e.version,key='wing2',keep=false}})
   juger(a,e,'valider')
+  wait(h,function() return e.status=='validée' or e.selectionError end,true)
   assert(e.status=='validée' and e.family~=origine and e.trialFamily==origine)
   local direct=Ui.realLaps(a,e.family,'sec')
   local visible=Ui.realTime(Ui.versionLaps(a,e),'quali')
@@ -103,7 +105,8 @@ tests['MO06 meilleure séance et cumul du lancement'] = function()
   Recorder.newSession(rec)
   tour(96)
   local f=rec.laps.family.A
-  return nil,fmt('séance 1 à 90 s, séance 2 à 96 s, chrono qualif affiché=%.1f s, meilleur du lancement=%.1f s, moyenne course=%.1f s',
+  return Ui.realTime(f,'quali') == 96 and f.best == 90 and Ui.realTime(f,'race') == 96,
+    fmt('séance 1 à 90 s, séance 2 à 96 s, chrono qualif affiché=%.1f s, meilleur du lancement=%.1f s, moyenne course=%.1f s',
     Ui.realTime(f,'quali'),f.best,Ui.realTime(f,'race'))
 end
 tests['MO07 figer protège aussi contre une validation partielle de la même proposition'] = function()

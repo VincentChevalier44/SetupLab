@@ -174,15 +174,18 @@ tests['ST02 stockage plein : rugosité et calibrations d\'abord, mémoire figée
   T.ok(store.entries.settings ~= nil, 'les réglages ne partent jamais')
 end
 
-tests['ST03 stockage : apostrophe d\'un dossier de mod remplacée, relecture sans écriture'] = function()
+tests['ST03 stockage : apostrophe d\'un dossier de mod encodée, relecture sans écriture'] = function()
   local Store = require('src/store')
-  T.eq(Store.entryKey('last', "mod_car_'22", 'trk;x', '-'), 'last:mod_car__22:trk_x:-')
-  local store = { entries = { ['last:a:t:-:quali'] = { file = 'x', stamp = 1 } }, dirty = false }
+  T.eq(Store.entryKey('last', "mod_car_'22", 'trk;x', '-'), 'last:mod_car_?2722:trk?3Bx:-')
+  local store = { entries = { ['last:a:t:-:quali'] = { file = 'x.ini', stamp = 1 } }, dirty = false }
   local e = Store.get(store, 'last:a:t:-:quali', 1792368000.7)
-  T.eq(e.file, 'x')
+  T.eq(e.file, 'x.ini')
   T.eq(store.dirty, false, 'une relecture ne déclenche pas d\'écriture')
   T.eq(store.entries['last:a:t:-:quali'].stamp, 1792368000, 'date d\'usage à la seconde')
-  Store.put(store, 'last:a:t:-:quali', { file = 'y' }, 1792368001.9)
+  T.no(Store.put(store, 'last:a:t:-:quali', { file = 'y' }, 1792368001.9), 'nom sans extension refusé')
+  T.no(store.dirty)
+  T.eq(store.entries['last:a:t:-:quali'].file, 'x.ini')
+  T.ok(Store.put(store, 'last:a:t:-:quali', { file = 'y.ini' }, 1792368001.9))
   T.eq(store.dirty, true)
   T.eq(store.entries['last:a:t:-:quali'].stamp, 1792368001)
 end
