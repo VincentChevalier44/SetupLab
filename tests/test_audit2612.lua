@@ -426,8 +426,12 @@ tests['AX15 P1-07 modèle, grille, type fini, doublons et taille de texte contr�
   end
   T.ok(Id.check(good:gsub('voiture', 'autre'), d))
   T.ok(Id.check('[CAR]\nMODEL=voiture\n[FUEL]\nVALUE=2\n', d))
+  -- grille : depuis le minimum, ou depuis la valeur montée (28/12/2026, valeurs d'origine de mods hors grille)
   d.setup.spinners[1].step = 3
-  T.ok(Id.check(good, d))
+  T.no(Id.check(good, d), 'valeur montée')
+  for value, ok in pairs({ [3] = true, [5] = true, [8] = true, [4] = false, [7] = false }) do
+    T.eq(Id.check('[WING_0]\nVALUE=' .. value .. '\n', d) == nil, ok, 'cran ' .. value)
+  end
   T.no(Id.parse('[GEAR_1]\nVALUE=2\n[INTERNAL_GEAR_2]\nVALUE=2'))
 end
 

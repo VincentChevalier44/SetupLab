@@ -390,6 +390,7 @@ end
 -- découverte et en roulant) ; le carburant n'en fait pas partie (mesuré à part, il change entre deux
 -- relais sans changer le setup).
 local signatureOf = Identity.signature
+Identity.reset()
 
 -- Signature et famille d'un setup lu dans un fichier (crans du fichier) : composé du fichier (TYRES), sinon celui de la
 -- découverte d.
@@ -2144,8 +2145,8 @@ end
 -- l'avait donnée (ses métadonnées gardées) ; reconstruction impossible : le texte de la découverte, seulement si la voiture
 -- a encore exactement ses crans et son composé ; sinon nil (illisible, comme avant). Repli dit une fois par découverte.
 function app.currentSetupText()
-  local ok, text = Util.call(Util.get(host.ac, 'stringifyCurrentSetup'), true, false)
-  if ok and type(text) == 'string' and #text > 0 then return text end
+  local text = Identity.currentCopy(host)
+  if text then return text end
   local d = app.discovery
   local live = Datasource.readSetup(host, Util.syncContext(), d and d.car and d.car.ini['setup.ini'],
     d and d.car and d.car.ratios)
@@ -3646,6 +3647,15 @@ local function loadTick()
   end
   -- horloge revenue en arrière (séance recommencée) : échéance remise à partir de maintenant
   if check.deadline > app.now + K.loadVerifySeconds then check.deadline = app.now + K.loadVerifySeconds end
+  if state == 'mismatch' and app.now >= check.deadline then
+    local names = app.Loader.adoptScriptItems(host, app.currentSetupText(), check.target)
+    if names then
+      check.deadline = app.now + K.loadVerifySeconds
+      log('INFO', 'load_script', 'Réglages changés par le script de la voiture après le chargement, ignorés : '
+        .. table.concat(names, ', ', 1, math.min(#names, 4)) .. (#names > 4 and ('… (' .. #names .. ')') or ''))
+      return
+    end
+  end
   if state == 'illegal' or app.now >= check.deadline then
     app.finishLoad(check, false)
     app.loadTest = { ok = false, kind = check.kind, path = check.path,

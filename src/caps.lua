@@ -837,7 +837,10 @@ function M.buildReport(info, d, logEntries, tick)
     out('')
     out('== Setup ==')
     out('modifiable=' .. tostring(s.editable) .. ' ; état=' .. tostring(s.legal) .. ' ' .. tostring(s.illegalReason or '')
-      .. ' ; crans=' .. #s.spinners .. ' ; sections fichier=' .. (s.file and #s.file.order or 0))
+      .. ' ; crans=' .. #s.spinners
+      .. ((s.spinnerTotal or 0) > #s.spinners and (' sur ' .. s.spinnerTotal .. ' donnés par CSP') or '')
+      .. (s.textBare and ' ; copie de CSP lue sans ses informations annexes' or '')
+      .. ' ; sections fichier=' .. (s.file and #s.file.order or 0))
     out('nom | libellé | min | max | pas | valeur | mult | unités | clics | visible | verrou | défaut | items | fichier')
     for _, sp in ipairs(s.spinners) do
       local items = '—'

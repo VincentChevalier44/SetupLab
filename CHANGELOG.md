@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.0.0-beta.2.0.7.2 — 2026-12-28 — beta 2.0.7.2: "invalid value" fixed for many mod cars
+
+Why this update: two players reported "Cannot propose: invalid value" with some cars, while others worked well. The cause was a check added in beta 2.0.7.1, which was too strict for many mods. From 1.5.4, click **Update** in the SetupLab window.
+
+- **Default values that do not fit the car's own steps or range are accepted again.** Example: a toe of -13 when the car declares steps of 5 from -180. AC accepts such values and moves step by step from them; SetupLab now does the same. A proposal keeps them as they are.
+- **Very long setups are read in full again**, up to 4,096 settings. SetupLab keeps the settings it knows first, wherever they are in the list, and copies the others unchanged.
+- **Setup copy given empty by CSP:** SetupLab now asks for it a second time without its extra information, which works on a car where the first request stays empty. This may also help with issue #3.
+- Some cars change one of their own script settings right after a load. This no longer counts as a failed load.
+- **When the simulated lap makes no sense, SetupLab now says so and proposes nothing.** This happens with cars that use CSP's extended physics in a way SetupLab cannot simulate yet.
+- A setting that CSP leaves out of its own copy of the setup, or gives twice, or writes with another value, no longer blocks a proposal or a load: CSP's copy is kept.
+- Free text in a shared setup (author, description) can no longer make it unreadable.
+- Your setups, settings and track memory are kept.
+
+Checks: 764 tests on the bench, 13 of them new. Tried in game in the pits: computing, saving and loading a setup with a value off the car's own steps, the same with a common mod GT car, and reading, saving and loading a setup of more than 2,300 settings. Recorded laps, race setups and online sessions are still checked on the bench only.
+
 ## 1.0.0-beta.2.0.7.1 — 2026-12-27 — beta 2.0.7.1: setups load again, safer setup files, gears in order
 
 Why this update: two players could no longer load a setup, with the message "Cannot load: settings missing for this car: COMPOUND, INTERNAL_GEAR_1…". The cause was in SetupLab, since beta 2.0.6.1. This version fixes it, and brings the corrections of a second full code review. From 1.5.4, click **Update** in the SetupLab window.

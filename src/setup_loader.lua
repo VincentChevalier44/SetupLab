@@ -45,6 +45,21 @@ function M.verify(host, current, target)
   return same, section, same and 'verified' or 'mismatch'
 end
 
+-- Fin du délai de vérification : si seuls des réglages propres au script de la voiture diffèrent du fichier, c'est elle qui
+-- les a changés. Ils sont notés, et la vérification suivante réussit. Renvoie leurs noms, ou nil.
+function M.adoptScriptItems(host, current, target)
+  if not M.legal(host) then return nil end
+  local moved = Identity.scriptMoved((M.observe(host, current)), target)
+  if not moved then return nil end
+  local names = {}
+  for key, value in pairs(moved) do
+    Identity.moving[key] = value
+    names[#names + 1] = key
+  end
+  table.sort(names)
+  return names
+end
+
 function M.ready(host, current, target)
   if not target then return false end
   local wanted, _, model = Identity.parse(target)

@@ -12,6 +12,7 @@
 -- relevés à l'écriture (séance) ou gardés en mémoire, plus par le préfixe du nom.
 
 local Util = require('src/util')
+local Identity = require('src/setup_identity')
 local Config = require('src/config')
 local K = Config.K
 
@@ -227,8 +228,7 @@ end
 -- setup en cours déjà lu par l'appelant (issue n° 3 : repli sur la découverte quand CSP rend une copie vide).
 function M.saveCopy(host, epochSeconds, prefix, stamp, text)
   if text == nil then
-    local okT, live = call(get(host.ac, 'stringifyCurrentSetup'), true, false)
-    text = okT and live or nil
+    text = Identity.currentCopy(host)
   end
   if type(text) ~= 'string' or #text == 0 then
     return { ok = false, reason = 'setup courant illisible (ac.stringifyCurrentSetup)' }

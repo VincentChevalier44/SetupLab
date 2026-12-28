@@ -2,7 +2,7 @@
 
 # SetupLab — setup generator for Assetto Corsa
 
-**Version 1.0 — beta 2.0.7.1** (`1.0.0-beta.2.0.7.1`) · Lua app for Custom Shaders Patch (free version 0.2.11 or newer) · MIT licence
+**Version 1.0 — beta 2.0.7.2** (`1.0.0-beta.2.0.7.2`) · Lua app for Custom Shaders Patch (free version 0.2.11 or newer) · MIT licence
 
 SetupLab computes, for every car and track, a **qualifying** setup (practice, track day, hotlap, time attack, qualifying) and a **race** setup (full stint). It explains every setting, fits its model to your own laps, and refines the setup while you drive: it proposes a version, you try it in the pits in one click, keep or refuse each of its settings, and validate it.
 
@@ -85,7 +85,7 @@ Every button, tab and setting is described in the [interactive user guide](https
 
 ## Beta status and known limitations
 
-This beta is built and checked on an **offline test bench** (751 tests: models, optimiser, interface, translation, loading, persistence, fuzzing). It has been tried in game, but many cars and tracks have not been seen in game yet. To be confirmed in game:
+This beta is built and checked on an **offline test bench** (764 tests: models, optimiser, interface, translation, loading, persistence, fuzzing). It has been tried in game, but many cars and tracks have not been seen in game yet. To be confirmed in game:
 
 - how closely the simulated lap matches AC (target: lap time within 2 %); until calibration reaches its thresholds, gains are indicative and the app says so;
 - beta 2.0.7.1: computing, saving and loading a qualifying setup were tried in game in the pits, on a dry and a wet track, with AC in English and in French. Its changes to recorded laps, the race setup and stint plan, the pit-stop preset, online sessions and hybrids are checked on the bench only;

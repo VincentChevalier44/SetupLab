@@ -624,9 +624,9 @@ end
 -- en valeur absolue, entière. ratios : car.ratios (rapports lus). Renvoie la liste (fromIni = true), ou nil et la raison.
 function M.spinnersFromSetupIni(host, setupIni, tick, ratios)
   if not (type(setupIni) == 'table' and setupIni.sections and setupIni.order) then return nil, 'setup.ini illisible' end
-  local okt, text = call(get(host.ac, 'stringifyCurrentSetup'), true, false)
-  if not (okt and type(text) == 'string' and #text > 0) then return nil, 'setup en cours illisible' end
-  local file = Util.parseIni(text, { maxBytes = K.maxTextBytes, maxSections = K.maxIniSections, maxKeys = K.maxIniKeys,
+  local text = Identity.currentCopy(host, call)
+  if not text then return nil, 'setup en cours illisible' end
+  local file = Util.parseIni(text, { maxBytes = K.maxTextBytes, maxSections = K.maxSetupSections, maxKeys = K.maxIniKeys,
     maxValueChars = K.maxValueChars }, tick)
   local out = {}
   for _, name in ipairs(setupIni.order) do
@@ -668,14 +668,56 @@ end
 -- Crans de setup assainis (copySpinner), plafonnés à K.maxSetupSpinners : la même lecture sert à la
 -- découverte et à la signature du setup en roulant (sinon une signature pourrait diverger en silence).
 -- setupIni, ratios (facultatifs) : setup.ini et rapports lus de la voiture, pour le repli quand CSP ne donne pas les crans.
+--
+-- Certains mods à physique étendue donnent plus de 2 000 crans (28/12/2026) : au-delà de K.maxSetupSpinners, ceux que
+-- SetupLab connaît sont gardés d'abord, où qu'ils soient dans la liste, puis les premiers des autres. Le choix est refait
+-- seulement si la liste change (même longueur, mêmes noms aux places choisies) : la lecture en roulant reste bornée.
+local chosen = nil
+local function chooseSpinners(list, n, locale, tick)
+  local names = {}
+  for i = 1, n do
+    if tick then tick() end
+    names[i] = { name = str(get(list, i), 'name', TM.name) }
+  end
+  local fromOne = Identity.gearsFromOne(names)
+  local take, count = {}, 0
+  local function pass(known)
+    for i = 1, n do
+      if count >= K.maxSetupSpinners then return end
+      local name = names[i].name
+      if name and not take[i] then
+        local key = Identity.spinnerKey(name, fromOne, locale) or name
+        if known == (key == 'TYRES' or SetupSpace.classify(key).kind ~= 'unknown') then take[i], count = true, count + 1 end
+      end
+    end
+  end
+  pass(true)
+  pass(false)
+  local out = { total = n, at = {}, names = {} }
+  for i = 1, n do
+    if take[i] then out.at[#out.at + 1], out.names[#out.names + 1] = i, names[i].name end
+  end
+  return out
+end
+
 function M.readSpinners(host, tick, setupIni, ratios)
   local list, why = listOf(call(get(host.ac, 'getSetupSpinners')))
   local spinners = {}
+  local total = list and length(list) or 0
   if list then
     local function locale() return M.setupLocaleNames(host) end
-    for i = 1, min(length(list), K.maxSetupSpinners) do
+    local pick = nil
+    if total > K.maxSetupSpinners then
+      local n = min(total, K.maxSpinnerNames)
+      if not (chosen and chosen.total == n) then chosen = chooseSpinners(list, n, locale, tick) end
+      for k, i in ipairs(chosen.at) do
+        if str(get(list, i), 'name', TM.name) ~= chosen.names[k] then chosen = chooseSpinners(list, n, locale, tick) break end
+      end
+      pick = chosen.at
+    end
+    for i = 1, pick and #pick or total do
       if tick then tick() end
-      local spinner = M.copySpinner(get(list, i))
+      local spinner = M.copySpinner(get(list, pick and pick[i] or i))
       if spinner then spinners[#spinners + 1] = spinner end
     end
     -- noms remplacés une fois la liste entière connue : la numérotation des vitesses se décide sur l'ensemble
@@ -688,7 +730,7 @@ function M.readSpinners(host, tick, setupIni, ratios)
       end
     end
   end
-  if #spinners > 0 then return spinners end
+  if #spinners > 0 then return spinners, nil, nil, total end
   if setupIni then
     local fromIni, iniWhy = M.spinnersFromSetupIni(host, setupIni, tick, ratios)
     if fromIni then return fromIni, nil, 'setup.ini' end
@@ -734,25 +776,34 @@ function M.checkLive(host, d, values)
   if not ok or not car then return false, 'voiture indisponible', 'unknown' end
   local raw = listOf(call(get(ac, 'getSetupSpinners')))
   local setup = d and d.setup
+  local untold = Identity.untold(d)
   local expected = setup and setup.spinnerSource ~= 'setup.ini' and setup.spinners
   local seen = {}
+  -- très longue liste : la découverte n'en garde qu'une partie, le reste ne se compare qu'aux valeurs présentes
+  local partial = nil
+  if expected and (setup.spinnerTotal or 0) > #expected then
+    partial = {}
+    for _, sp in ipairs(expected) do partial[sp.name] = true end
+  end
   local function locale() return M.setupLocaleNames(host) end
   if raw then
-    if #raw > K.maxSetupSpinners then return false, 'liste de réglages incomplète', 'unknown' end
+    if #raw > K.maxSpinnerNames then return false, 'liste de réglages incomplète', 'unknown' end
     local fromOne = Identity.gearsFromOne(raw)
     for _, sp in ipairs(raw) do
+      -- un cran sans nom ou sans valeur n'est pas lu à la découverte non plus ; s'il y était, la boucle suivante le voit
       local key = Identity.spinnerKey(get(sp, 'name'), fromOne, locale)
       local value = num(sp, 'value')
-      if not key or seen[key] or value == nil then return false, key or 'réglage illisible', 'unknown' end
-      seen[key] = true
-      if not values[key] or value ~= values[key] then
+      if key and value ~= nil and seen[key] ~= nil and seen[key] ~= value then return false, key, 'unknown' end
+      if key and value ~= nil then seen[key] = value end
+      local skip = not key or value == nil or untold[key] or (partial and not partial[key] and values[key] == nil)
+      if not skip and value ~= values[key] then
         if Identity.aids[key] then return false, 'aide non confirmée (' .. key .. ')', 'aid' end
         return false, key, values[key] and 'mismatch' or 'unknown'
       end
     end
   end
   for _, sp in ipairs(expected or {}) do
-    if not seen[sp.name] then return false, sp.name, 'unknown' end
+    if seen[sp.name] == nil then return false, sp.name, 'unknown' end
   end
   if values.TYRES ~= nil and num(car, 'compoundIndex') ~= values.TYRES then return false, 'TYRES', 'mismatch' end
   local physics = bool(car, 'physicsAvailable')
@@ -769,22 +820,22 @@ end
 function M.readSetup(host, ctx, setupIni, ratios)
   local ac = host.ac
   local s = { spinners = {}, tabs = {}, text = nil, file = nil }
-  local spinners, why, source = M.readSpinners(host, ctx.tick, setupIni, ratios)
+  local spinners, why, source, total = M.readSpinners(host, ctx.tick, setupIni, ratios)
   if spinners then
-    s.spinners, s.spinnerSource = spinners, source
+    s.spinners, s.spinnerSource, s.spinnerTotal = spinners, source, total
   else
     s.spinnerReason = why
   end
 
-  local okt, text = call(get(ac, 'stringifyCurrentSetup'), true, false)
-  if okt and type(text) == 'string' and #text > 0 and #text <= K.maxTextBytes then
-    s.text = text
+  local text, textWhy, bare = Identity.currentCopy(host, call)
+  if text and #text <= K.maxTextBytes then
+    s.text, s.textBare = text, bare
     s.file = Util.parseIni(s.text, {
-      maxBytes = K.maxTextBytes, maxSections = K.maxIniSections, maxKeys = K.maxIniKeys, maxValueChars = K.maxValueChars,
+      maxBytes = K.maxTextBytes, maxSections = K.maxSetupSections, maxKeys = K.maxIniKeys, maxValueChars = K.maxValueChars,
     }, ctx.tick)
   else
     -- avis de wattu (Overtake, 10/11/2026) : ce que CSP a rendu est gardé pour le journal (texte vide, nombre, nil…)
-    s.textReason = okt and (type(text) == 'string' and 'vide' or ('type ' .. type(text))) or text
+    s.textReason = text and 'type string' or textWhy
   end
   -- issue n° 3 (05/12/2026) : copie vide -> fichier reconstruit depuis les crans de CSP (jamais depuis setup.ini : ces crans
   -- viennent eux-mêmes de la copie) ; copie lue -> contre-épreuve de la reconstruction, pour le J0
@@ -797,7 +848,9 @@ function M.readSetup(host, ctx, setupIni, ratios)
     else
       local values, why
       local unproven = Identity.unprovenGear(s.spinners, setupIni)
-      if unproven then
+      if (total or 0) > K.maxSetupSpinners then
+        why = 'liste de réglages incomplète'
+      elseif unproven then
         why = 'réglage sans nom de section connu : ' .. unproven
       else
         values, why = SetupSpace.sectionValues(s.spinners, locale, compound)
@@ -806,7 +859,7 @@ function M.readSetup(host, ctx, setupIni, ratios)
       if built then
         s.text, s.textRebuilt, s.sectionValues = built, true, values
         s.file = Util.parseIni(s.text, {
-          maxBytes = K.maxTextBytes, maxSections = K.maxIniSections, maxKeys = K.maxIniKeys, maxValueChars = K.maxValueChars,
+          maxBytes = K.maxTextBytes, maxSections = K.maxSetupSections, maxKeys = K.maxIniKeys, maxValueChars = K.maxValueChars,
         }, ctx.tick)
       else
         s.rebuildReason = why or 'voiture illisible (ac.getCarID)'

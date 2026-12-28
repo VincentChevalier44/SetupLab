@@ -12,7 +12,7 @@ M.updateHelp = 'Au stand, voiture arrêtée, SetupLab vérifie et installe le pa
   .. 'sauvegardés. En cas d’échec, SetupLab tente de les restaurer et signale toute restauration incomplète.'
 -- Première bêta publique (décision de Vincent du 22/10/2026 : « on la présentera comme la version bêta numéro
 -- un, v1.0 ») ; les versions 1.0.0 à 1.7.0 d'avant étaient internes (CHANGELOG.md).
-M.version = '1.0.0-beta.2.0.7.1'
+M.version = '1.0.0-beta.2.0.7.2'
 M.milestone = 'J0 à J8 (qualification, course, mesure, DRS, ERS, interface, persistance), chargement dans la voiture, affinage, pluie, '
   .. 'activation, mémoire du circuit, validation avant enregistrement, vos temps réels, vos retouches gardées'
 M.schemaVersion = 1   -- version du format de stockage (§13) ; une version plus récente est ignorée
@@ -317,7 +317,9 @@ M.K = {
   maxCarIniFiles = 64,
   maxDataFiles = 1024,
   maxTextBytes = 262144,      -- setup courant, ui_track.json
-  maxSetupSpinners = 512,
+  maxSetupSpinners = 512,     -- crans gardés (ceux que SetupLab connaît d'abord)
+  maxSpinnerNames = 4096,     -- crans donnés par CSP : jusqu'à 2 343 sur un mod à physique étendue (28/12/2026)
+  maxSetupSections = 4096,    -- sections d'un fichier de setup, pour la même raison
   maxSpinnerItems = 256,
   maxGearRatios = 16,
   maxWings = 16,
@@ -526,6 +528,7 @@ M.K = {
   gearTopMarginRace = 0.03,   -- + 3 % en course (aspiration)
   gearTopTol = 0.04,          -- fenêtre : jusqu'à 4 % au-delà
   gearWindowSec = 0.2,        -- s de pénalité par % hors de la fenêtre
+  minLapSpeed = 11,           -- m/s (40 km/h de moyenne) : tour simulé plus lent = physique non comprise, rien de proposé
   gearStepShare = 0.5,        -- écart entre deux vitesses : au moins la moitié du plus petit écart de la boîte montée (27/12/2026)
   gearStepMin = 0.02,         -- et jamais moins de 2 %
   lapTimeEps = 0.0005,        -- s : deux temps au tour égaux à la milliseconde d'AC près

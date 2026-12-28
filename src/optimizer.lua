@@ -555,6 +555,17 @@ local function gearsTuned(p)
   return false
 end
 
+-- 28/12/2026, vu en jeu sur une voiture à physique étendue de CSP : tour simulé à quelques km/h, 0 % de pleine charge, 233 L
+-- pour trois tours. Un setup proposé sur cette base n'a aucun sens : le dire, et ne rien proposer.
+local function implausible(track, time)
+  local length = track and track.length
+  if not (Util.isFinite(length) and Util.isFinite(time) and time > 0) then return nil end
+  local v = length / time
+  if v >= K.minLapSpeed then return nil end
+  return 'tour simulé non plausible (' .. Util.fmt(v * 3.6, 0) .. ' km/h de moyenne) : la physique de cette voiture n\'est pas '
+    .. 'prise en charge'
+end
+
 -- Contrainte de la recherche (nil : boîte non réglable, pas de contrainte) : marge au limiteur du dernier rapport.
 function M.gearRef(p, eff, margin)
   if not gearsTuned(p) then return nil end
@@ -870,6 +881,8 @@ function M.runQuali(p, ctx, state)
   p.gearRef = nil
   local _, first = evaluateQuali(p, zero, args.track, p.buf, nil, ctx)
   if first == nil then return nil, 'setup actuel non simulable' end
+  local absurd = implausible(args.track, first.time)
+  if absurd then return nil, absurd end
   p.gearRef = M.gearRef(p, p.eff, K.gearTopMarginQuali)
   -- la plus grande des deux consommations (CSP et modèle) : une mesure trop basse ou mal interprétée
   -- ne doit jamais réduire le carburant (§0.6)
@@ -1083,6 +1096,8 @@ function M.runRace(p, ctx, state)
   local eff = CarModel.configure(args.base, p.setup, p.conditions, ctx.tick, nil)
   if eff == nil then return nil, 'setup actuel non simulable' end
   local first = Sim.run(args.track, eff, p.buf, p.simOpts)
+  local absurd = implausible(args.track, first.time)
+  if absurd then return nil, absurd end
   p.gearRef = M.gearRef(p, eff, K.gearTopMarginRace)
   local plan, info = RaceStrategy.plan(p, first.time, first.fuel)
   p.racePlan = plan

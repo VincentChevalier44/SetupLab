@@ -698,9 +698,12 @@ function M.verifyFile(d, text, overrides, tyres)
       return nil, 'réglage verrouillé (' .. key .. ')'
     end
   end
+  local untold = Identity.untold(d)
   for _, sp in ipairs(d.setup.spinners) do
     local key = Identity.key(sp.name)
     local expected = overrides[key] or sp.value
+    -- cran et copie de CSP déjà différents à la découverte : la valeur de la copie est gardée telle quelle
+    if untold[sp.name] == 'écart' and overrides[key] == nil then expected = Identity.fileValue(d.setup.file, sp.name) end
     if key == 'TYRES' then expected = tyres or expected end
     if values[key] ~= nil and values[key] ~= expected then
       return nil, 'écart entre le cran et le fichier (' .. key .. ')'
